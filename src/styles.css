@@ -171,7 +171,7 @@
   transition: scale var(--motion-quick) var(--ease-out);
 }
 
-@media (hover: hover) and (pointer: fine) {
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
   .idle-sample:hover .idle-sample-thumb {
     scale: 1.06;
   }
@@ -1314,7 +1314,9 @@ canvas.stage-photo {
   /* Progress bars step to each reported value. Declared here, after the base rules: the
      workspace stylesheet is imported above and would lose. */
   .status-fill,
-  .models-progress > span {
+  .models-progress > span,
+  .info-disclosure svg,
+  .edit-section > summary::after {
     transition: none;
   }
 
@@ -1346,6 +1348,7 @@ canvas.stage-photo {
   }
 
   .stage-photo {
+    transition-property: opacity !important;
     transition-duration: 150ms !important;
   }
 }

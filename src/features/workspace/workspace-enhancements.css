@@ -972,8 +972,10 @@
     0 0 0 2px var(--color-float),
     0 0 0 4px var(--color-accent);
 }
-.swatch:active .swatch-face {
-  scale: 0.97;
+@media (prefers-reduced-motion: no-preference) {
+  .swatch:active .swatch-face {
+    scale: 0.97;
+  }
 }
 .swatch:focus-visible {
   outline: none;

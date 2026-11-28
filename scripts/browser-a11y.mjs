@@ -96,6 +96,23 @@ async function sheet(page, name, id) {
   await page.locator(`${id}[aria-hidden="false"]`).waitFor();
 }
 
+test("reduced motion keeps the pressed import button and sample thumbnail at their original scale", async (t) => {
+  const page = await open(t, 1280, 800, { reducedMotion: "reduce" });
+  const button = page.getByRole("button", { name: "Choose files", exact: true });
+  await button.hover();
+  await page.mouse.down();
+  await settle(page);
+  assert.equal(await button.evaluate((el) => getComputedStyle(el).scale), "none");
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  await page.locator(".idle-sample").hover();
+  await settle(page);
+  assert.equal(
+    await page.locator(".idle-sample-thumb").evaluate((el) => getComputedStyle(el).scale),
+    "none",
+  );
+});
+
 for (const [label, width, height] of [
   ["desktop", 1280, 800],
   ["390 px", 390, 844],
