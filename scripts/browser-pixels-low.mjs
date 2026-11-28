@@ -322,6 +322,8 @@ test("workspace refuses blank/corrupt exports with specific UI copy and no downl
               window.createImageBitmap = async (blob, ...rest) => {
                 if (blob instanceof Blob && blob.type === `image/${format}`) {
                   const blank = new OffscreenCanvas(194, 98);
+                  // Chrome needs a backing store to return a transparent bitmap.
+                  blank.getContext("2d");
                   return realBitmap(blank);
                 }
                 return realBitmap(blob, ...rest);
