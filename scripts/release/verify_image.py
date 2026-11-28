@@ -13,6 +13,24 @@ from package import read_json, sha
 from verify import install, probe
 
 
+def check_scope(labels, provenance):
+    """MIT is scoped to the application layer and the base label matches the pinned material."""
+    if "org.opencontainers.image.licenses" in labels:
+        raise ValueError("Image-wide licence label: base-image components keep their own licences")
+    if labels.get("io.cutout.application.licenses") != "MIT":
+        raise ValueError("Missing application licence label")
+    name = labels.get("org.opencontainers.image.base.name", "").removeprefix("docker.io/library/")
+    purl = "pkg:docker/" + name.replace(":", "@", 1) + "?"
+    materials = [m for m in provenance["buildDefinition"]["resolvedDependencies"] if m.get("uri", "").startswith(purl)]
+    if not name or not materials or {"sha256:" + m["digest"]["sha256"] for m in materials} != {
+            labels.get("org.opencontainers.image.base.digest")}:
+        raise ValueError("Base image labels differ from the provenance material")
+    version = labels["org.opencontainers.image.version"]
+    if labels.get("io.cutout.base-image-source") != (
+            f"cutout-{version}-base-image-source.tar"):
+        raise ValueError("Missing base-image source location label")
+
+
 def validate_image(archive, release):
     with tarfile.open(archive) as tar:
         def blob(desc):
@@ -61,6 +79,7 @@ def validate_image(archive, release):
                 raise ValueError(f"Incomplete container SBOM for {arch}")
             if not predicates["https://slsa.dev/provenance/v1"]["buildDefinition"]["resolvedDependencies"]:
                 raise ValueError("Missing build provenance materials")
+            check_scope(labels, predicates["https://slsa.dev/provenance/v1"])
             print(f"linux/{arch} {image['digest']} verified, {len(expected)} app files and {len(packages)} package names")
 
 

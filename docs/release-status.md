@@ -33,6 +33,9 @@ The current generated sample and its thumbnail/share-card/HEIC derivatives have
 recorded provenance. See [provenance.md](provenance.md), root `NOTICE`, and
 `public/sample-provenance.md`.
 
+The local OCI rehearsal identifies the pinned Node/Alpine base and produces a corresponding-source bundle. Public image distribution is held for review of base-image notices and source delivery. The tag workflow publishes source and standalone server artifacts. See
+[provenance.md](provenance.md#container-base-image).
+
 The exact Xenova Swin2SR 2×/4× converted-model publisher terms remain unresolved.
 New upscaling jobs and mirror downloads of those two conversions are disabled. Earlier saved, already-enhanced results remain accessible. The [model audit](release/MODEL_AND_LICENSE_AUDIT.md) records the publisher evidence and the separate training-data question for BiRefNet.
 

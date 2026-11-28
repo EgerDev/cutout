@@ -5,6 +5,7 @@ run=${1:?pass a new absolute evidence directory outside the checkout}
 [[ $run = /* && ! -e $run ]]
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir "$run"
+python3 -B -m unittest discover -s "$here" -p 'test_*.py'
 python3 "$here/package.py" "$run/release"
 python3 "$here/package.py" "$run/repeat"
 cmp "$run/release/SHA256SUMS" "$run/repeat/SHA256SUMS"
@@ -19,6 +20,9 @@ else
 fi
 bash "$here/image.sh" "$run/release" "$run/image.tar"
 commit=$(jq -er .commit "$run"/release/*-build.json)
+# Corresponding source for the base image's copyleft packages, retained beside the local image.
+python3 -B "$here/base_source.py" "$run/image.tar" "$run/base-source" --name "cutout-$version-base-image-source" \
+  --epoch "$(jq -er .sourceDateEpoch "$run"/release/*-build.json)" --platform amd64 --platform arm64
 if command -v skopeo >/dev/null; then
   # Classic Docker stores only one platform per tag. Import and boot them one at a time.
   for arch in amd64 arm64; do

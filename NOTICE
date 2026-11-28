@@ -16,3 +16,12 @@ copied from BG0.
 scripts/patch-dependencies.mjs modifies transformers.js
 (@huggingface/transformers, Apache License 2.0) and onnxruntime-web (MIT
 License) at install time.
+
+Container images built from the Dockerfile also contain an unmodified node:24-alpine base: Alpine Linux packages,
+Node.js, npm and Yarn. The MIT grant does not cover them; they keep their own
+licenses, among them GPL-2.0-only, GPL-2.0-or-later, LGPL-2.1-or-later, the GCC
+runtime libraries' terms, MPL-2.0 and Artistic-2.0. The local release rehearsal collects
+corresponding source for the base image's copyleft packages as
+cutout-<version>-base-image-source.tar; scripts/release/base_source.py produces
+the same bundle for a locally built image. The source and prebuilt server
+archives contain no base image.

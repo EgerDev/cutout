@@ -49,7 +49,7 @@ tar xzf cutout-<version>-output.tar.gz     # tar is built into Windows 10+, macO
 HOST=127.0.0.1 node .output/server/index.mjs
 ```
 
-Or with Docker: `docker run --rm -p 127.0.0.1:3000:3000 ghcr.io/egerdev/cutout:<version>`.
+For Docker, build locally from the checkout using the [deployment instructions](DEPLOYMENT.md). The first release distributes the source and standalone Node server archives.
 
 **From source** (Node.js 24 or 26; about 850 MB of dependencies and a minute to build):
 
@@ -130,7 +130,7 @@ Returning visits warm the same browser context Lighthouse measures.
 | `VITE_SITE_OPERATOR`            | build          | Who runs this copy, named on the Privacy and Terms pages. Nobody is named when unset.                                                         |
 | `VITE_SITE_CONTACT`             | build          | A private contact for this copy (e.g. `privacy@example.com`), shown on the Privacy and Terms pages.                                           |
 | `CUTOUT_DOMAIN`                 | Docker Compose | Domain Caddy serves and obtains a certificate for.                                                                                            |
-| `CUTOUT_IMAGE`                  | Docker Compose | Image to run, e.g. a released `ghcr.io/egerdev/cutout:<version>`. Builds locally when unset.                                                  |
+| `CUTOUT_IMAGE`                  | Docker Compose | Local image tag to run. Builds from the checkout when unset.                                                                                  |
 | `APP_URL`, `DEV_URL`            | tests          | Addresses of the production server (port 8081) and dev server (port 8080) the suites test.                                                    |
 | `CUTOUT_REQUIRE_E2E`            | tests          | `1` makes end-to-end tests fail, instead of skip, when no server is running.                                                                  |
 | `CUTOUT_REQUIRE_TOOLS`          | tests          | `1` makes `test:unit` fail when `wat2wasm` or Playwright Firefox is missing (CI sets this).                                                   |

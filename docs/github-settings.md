@@ -92,14 +92,9 @@ for neutral releases and build your own deployment with its own `SITE_URL`,
 never carry a model mirror: that would send every self-hoster's visitors to your
 bandwidth.
 
-## 6. The published image
+## 6. Container registry
 
-After the first release, **your profile → Packages → cutout → Package settings**:
-
-- **Change visibility:** Public (so `docker pull ghcr.io/egerdev/cutout:<version>` works
-  without a login)
-- Check that the package shows "Connected to EgerDev/cutout" (the image carries the
-  `org.opencontainers.image.source` label, which links it).
+The archive-only first release requires no GHCR package or package-write permission. Docker remains available from source.
 
 ## 7. Check it
 
@@ -119,9 +114,6 @@ Then open a test pull request: the checks listed in step 3 must appear as requir
 1. `CHANGELOG.md`: rename `## [X.Y.Z] - unreleased` to the release date; bump `version` in
    `package.json` (and `npm install --package-lock-only` so the lockfile matches). Merge.
 2. `git tag vX.Y.Z && git push origin vX.Y.Z` from the merged `main`.
-3. The release workflow reruns CI, then publishes `ghcr.io/egerdev/cutout:X.Y.Z` and
-   `:sha-<commit>`, the `.output` tarball, a CycloneDX SBOM, `SHA256SUMS`, provenance
-   attestations and the GitHub Release. It fails if the tag and `package.json` disagree or
-   the changelog has no section for the version.
-4. Verify: `gh attestation verify oci://ghcr.io/egerdev/cutout:X.Y.Z --owner EgerDev`.
-5. Deploy and roll back by image tag as described in `DEPLOYMENT.md`.
+3. The release workflow reruns CI, verifies both local image architectures and publishes the source and output archives, their CycloneDX inventories, build manifest, checksums and hosted attestations.
+4. Verify the signed checksum manifest using the [release checklist](release/RELEASE_CHECKLIST.md).
+5. Deploy the standalone archive or build Docker locally using [DEPLOYMENT.md](../DEPLOYMENT.md).

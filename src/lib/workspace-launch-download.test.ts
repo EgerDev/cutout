@@ -130,6 +130,19 @@ test.after(() => {
   Reflect.deleteProperty(globalThis, "launchDownloads");
 });
 
+test("a metadata cleanup failure leaves the result unsaved and prevents download", async () => {
+  const w = setup();
+  w.set({ settings: { a: { ...defaults, stripMetadata: true } } });
+  strip = async () => {
+    throw new Error("Metadata cleanup failed");
+  };
+  await w.actions.downloadActive("jpeg");
+  assert.equal(downloads, 0);
+  assert.equal(w.get().saved, false);
+  assert.equal(w.get().exporting, false);
+  assert.ok(w.get().errorMessage);
+});
+
 test("a manual export saves its captured result and settings when selection changes", async () => {
   const w = setup();
   const original = w.get().items[0]!;

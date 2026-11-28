@@ -146,6 +146,18 @@ export function verifySkips(log, scope, expectedRuns) {
   const totals = tapTotals(log);
   const unexpected =
     scope || names.length ? unexpectedSkips(names, scope ?? REAL_MODEL_EXCLUSION) : [];
+  if (
+    scope?.realModels &&
+    scope.job === REAL_MODEL_EXCLUSION.job &&
+    scope.step === REAL_MODEL_EXCLUSION.step
+  ) {
+    const passed = passedTestNames(log);
+    for (const name of REAL_MODEL_EXCLUSION.cases) {
+      const count = passed.filter((entry) => entry === name).length;
+      if (!count) unexpected.push(`declared real-model case did not pass: ${name}`);
+      if (count > 1) unexpected.push(`repeated real-model pass: ${name}`);
+    }
+  }
   // Older format suites printed a diagnostic while node:test counted a pass.
   if (/^[ \t]*(?:ℹ|#) WebKit leg skipped:/m.test(log))
     unexpected.push("WebKit leg skipped without a subtest");
@@ -302,7 +314,7 @@ async function main() {
   if (args.includes("--help")) {
     console.log(
       "node scripts/linux-ci.mjs --logs ABSOLUTE_DIR [--ref HEAD] [--job all|test|dev-server|model-host|docker] [--step STEP] [--lock ABSOLUTE_DIR] [--port 9310] [--real-models] [--cleanup]\n" +
-        "node scripts/linux-ci.mjs --verify-skips LOGFILE [SUITE [COMMAND_EXIT]]\n" +
+        "node scripts/linux-ci.mjs --verify-skips LOGFILE [SUITE [COMMAND_EXIT]] [--real-models]\n" +
         "Use one --step per invocation for bounded runs. Reuse --logs to resume; --cleanup removes only this run's containers/compose volumes. Never runs host npm or mounts node_modules.\n" +
         `Ordinary runs tolerate exactly ${REAL_MODEL_EXCLUSION.count} named skips: the '${REAL_MODEL_EXCLUSION.prefix}' opt-in cases in scripts/browser-model-cache.mjs, matched by exact name — a missing, renamed, extra or duplicated case fails — which need RUN_REAL_MODELS=1 and MODEL_CACHE_PROFILE that never enter the container unflagged. ` +
         `--real-models propagates both for the ${REAL_MODEL_EXCLUSION.step} step, persists the model cache at <logs>/real-model-profile, and requires --lock; it tolerates no skips and requires each declared case to pass under its own name, and it exercises software WebGPU, so the Mac run remains the hardware gate. ` +
@@ -312,6 +324,8 @@ async function main() {
   }
   const verifyAt = args.indexOf("--verify-skips");
   if (verifyAt !== -1) {
+    const realModels = args.at(-1) === "--real-models";
+    if (realModels) args.pop();
     const file = args[verifyAt + 1];
     const suite = args[verifyAt + 2];
     const status = args[verifyAt + 3] ?? "0";
@@ -319,6 +333,8 @@ async function main() {
       throw new Error(
         "--verify-skips takes a log file, optional suite name and optional numeric exit code",
       );
+    if (realModels && suite !== REAL_MODEL_EXCLUSION.step)
+      throw new Error("--verify-skips with --real-models requires the advanced suite");
     const log = readFileSync(resolve(file), "utf8");
     let scope, expectedRuns;
     if (suite) {
@@ -327,7 +343,7 @@ async function main() {
         `test:${suite}`
       ];
       if (!job || !recipe) throw new Error(`Unknown suite: ${suite}`);
-      scope = { job, step: suite };
+      scope = { job, step: suite, realModels };
       expectedRuns = recipe.match(/\bnode --test\b/g)?.length;
       if (!expectedRuns) throw new Error(`No node:test command in test:${suite}`);
     }
@@ -554,13 +570,6 @@ async function main() {
     const unexpected = requireTests
       ? verifySkips(suiteLog, { job, step, realModels: Boolean(opts.realModels) }).unexpected
       : [];
-    // A strict run that reports zero skips still proves nothing unless each
-    // declared case executed and passed under its own name.
-    if (opts.realModels && job === REAL_MODEL_EXCLUSION.job && step === REAL_MODEL_EXCLUSION.step) {
-      const passed = new Set(passedTestNames(suiteLog));
-      for (const name of REAL_MODEL_EXCLUSION.cases)
-        if (!passed.has(name)) unexpected.push(`declared real-model case did not pass: ${name}`);
-    }
     const tolerated = unexpected.length ? 0 : skipNames.length;
     const failed =
       checkFailed(code, totals, requireTests, timedOut, tolerated) || unexpected.length > 0;

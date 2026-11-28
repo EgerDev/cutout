@@ -36,6 +36,8 @@ First public release.
 
 ### Fixed
 
+- Pressing a button, hovering the sample and opening editor disclosures respect reduced-motion preferences.
+
 - Model preparation has a bounded wait and caller cancellation, with safe retries
   and late-result disposal. Cancelling the wait preserves work used by another caller.
 - Stop background removal without discarding finished cutouts, then Retry or Resume
@@ -75,6 +77,12 @@ First public release.
 - Drawing and TIFF parsers have size and work limits.
 - Links that load an image from another site ask for confirmation first.
 - The server sends a Content-Security-Policy and answers unsupported methods with 405.
+
+### Distribution
+
+- The first release ships source and standalone Node archives. Docker builds remain available from the checkout. The release rehearsal verifies both Linux image architectures and collects corresponding source for their Alpine base.
+
+### Model availability
 
 - Description-based selection is unavailable pending confirmation of model-weight permissions.
 - Enhance (Swin2SR 2× and 4×) is withdrawn: the pinned Xenova conversions state no licence of

@@ -7,7 +7,7 @@ Linux container/rollback results and remaining external HTTPS check.
 
 ## Before you start
 
-- **Server:** a Linux VPS, amd64 or arm64. Compose limits each service to 256 MB; allow additional memory for the OS and Docker. **Building** needs about 2 GB of RAM: on a 512 MB or 1 GB VPS, use a released image or tarball (below) instead of building, or add swap first:
+- **Server:** a Linux VPS, amd64 or arm64. Compose limits each service to 256 MB; allow additional memory for the OS and Docker. **Building** needs about 2 GB of RAM: on a 512 MB or 1 GB VPS, use the standalone Node archive (below) instead of building, or add swap first:
 
   ```sh
   sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
@@ -42,6 +42,13 @@ Caddy obtains and renews HTTPS certificates automatically. The app runs as a non
 
 Pages are prerendered at build time and served as precompressed files. Compose caps each service at 256 MB and 128 processes, and rotates both services' logs at 10 MB × 3 files. Both services have health checks.
 
+An image you build from the checkout includes the pinned Alpine and Node base (see the image licence note under "Using a locally built image"). Running it yourself distributes nothing. If you push it to a registry others can pull from, or hand it to someone, publish its base-image source with it. Docker Engine 25 or later writes `docker save` output in the OCI layout the script reads:
+
+```sh
+docker save cutout-app:local -o cutout-app.tar
+python3 scripts/release/base_source.py cutout-app.tar ./base-image-source   # downloads about 110 MB from Alpine
+```
+
 For subsequent Compose commands, keep CUTOUT_DOMAIN exported or put it in a local `.env` file. Do not bake secrets or local node_modules into the image; `.dockerignore` excludes them.
 
 ```sh
@@ -67,21 +74,15 @@ keeps the previous image out of that set — see "Staging and rollback rehearsal
 you rolled back by exporting `CUTOUT_IMAGE=cutout-app:rollback`, unset it (or fix `.env`)
 before the next `--build`, or the new build takes the rollback name.
 
-### Deploying a released image and rolling back
+### Using a locally built image
 
-Tagged releases publish an image to `ghcr.io/egerdev/cutout:<version>` (and `:sha-<commit>`, for amd64 and arm64), with checksums and build provenance attached to the GitHub release. Nothing is built on the server, so this is the way to run on a small VPS:
+The first release distributes source and standalone server archives. Build your Docker image from the checkout or use the local image created by the release rehearsal. Set `CUTOUT_IMAGE` to that local tag and start Compose with `docker compose up -d --no-build --pull never`. Keep the previous image and its digest available for rollback.
 
-```sh
-export CUTOUT_DOMAIN=cutout.example.com
-export CUTOUT_IMAGE=ghcr.io/egerdev/cutout:0.1.0
-docker compose pull app
-docker compose up -d --no-build
-curl --fail https://cutout.example.com/version.json    # {"version":"0.1.0","commit":"…"}
-```
+Image licences: Cutout's own code is MIT, but the image is not MIT as a whole. Its lower layers are the unmodified `node:24-alpine` base, which contains Alpine packages such as BusyBox, apk-tools and the GCC runtime libraries under GPL/LGPL terms, CA certificates under MPL-2.0, and Node.js, npm and Yarn under their own licences. The image label `io.cutout.application.licenses=MIT` covers only the application layer. `org.opencontainers.image.base.name` and `.base.digest` identify the base, and `io.cutout.base-image-source` names `cutout-<version>-base-image-source.tar` in the local rehearsal. That file holds the exact Alpine build recipes and verified upstream sources for the base's copyleft packages, plus Node's LICENSE. Keep a copy if you redistribute the image, for example by mirroring it to another registry.
 
-Always pass `--no-build` with `CUTOUT_IMAGE`: if the image cannot be pulled (a typo, a removed tag), Compose would otherwise build the checked-out source and tag it with the release name. To roll back, set `CUTOUT_IMAGE` to the previous version and run the same `pull` and `up -d --no-build`.
+Always pass `--no-build` with `CUTOUT_IMAGE`: if the image cannot be pulled (a typo, a removed tag), Compose would otherwise build the checked-out source and tag it with the release name. To roll back, set `CUTOUT_IMAGE` to the previous version and run `docker compose up -d --no-build --pull never`.
 
-A released image carries the `SITE_URL` it was built with (canonical links, share cards and the sitemap point at that address) and downloads models from Hugging Face. `SITE_URL`, `VITE_MODEL_HOST`, `VITE_SITE_OPERATOR` and `VITE_SITE_CONTACT` are compiled into the client at build time: setting them on `docker compose up` or `docker run` does not change a prebuilt image. Build it yourself (above) for your own domain, a model mirror, or your operator details. Nothing is stored server-side, so there is no data to migrate or restore; only the `caddy_data` volume (certificates) must be kept. Without `CUTOUT_IMAGE`, Compose builds `cutout-app:local` from the checkout as before. `/version.json` always reports the version and commit that is actually serving.
+A packaged image carries the `SITE_URL` it was built with (canonical links, share cards and the sitemap point at that address) and downloads models from Hugging Face. `SITE_URL`, `VITE_MODEL_HOST`, `VITE_SITE_OPERATOR` and `VITE_SITE_CONTACT` are compiled into the client at build time: setting them on `docker compose up` or `docker run` does not change a prebuilt image. Build it yourself (above) for your own domain, a model mirror, or your operator details. Nothing is stored server-side, so there is no data to migrate or restore; only the `caddy_data` volume (certificates) must be kept. Without `CUTOUT_IMAGE`, Compose builds `cutout-app:local` from the checkout as before. `/version.json` always reports the version and commit that is actually serving.
 
 ### Access logs
 
@@ -95,7 +96,7 @@ Both services restart automatically and carry health checks (`docker compose ps`
 
 ## Node and systemd alternative
 
-The prebuilt archive contains the complete Node server, browser assets, MIT license, notices and corresponding third-party sources. For a fresh Linux installation, download the release files together and verify their provenance and bytes before extracting. Set `version` to the published version you selected.
+The prebuilt archive contains the complete Node server, browser assets, MIT license, notices and corresponding third-party sources. It contains no container base image: on this path you supply Node 24 yourself, and no base-image source applies. For a fresh Linux installation, download the release files together and verify their provenance and bytes before extracting. Set `version` to the published version you selected.
 
 ```sh
 set -eu
@@ -160,7 +161,7 @@ Place an HTTPS reverse proxy in front of `127.0.0.1:3000`. For a host-installed 
 curl --fail https://cutout.example.com/.well-known/security.txt
 ```
 
-Verify the contact still works and the `Expires` date covers your next planned refresh. For released images or tarballs, check their served expiry too and choose a fresh build before it expires. Restarting a server, reusing an old image, or pulling the same release does not renew this static file. There is no runtime renewal or expiry monitor; the operator owns this cadence.
+Verify the contact still works and the `Expires` date covers your next planned refresh. For deployed images or tarballs, check their served expiry too and choose a fresh build before it expires. Restarting a server, reusing an old image, or pulling the same release does not renew this static file. There is no runtime renewal or expiry monitor; the operator owns this cadence.
 
 ## Capacity and restarts
 

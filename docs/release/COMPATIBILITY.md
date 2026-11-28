@@ -68,3 +68,9 @@ while connecting to a Safari instance`).
 ## Additional native browser check
 
 Headed Microsoft Edge Stable 158.0.4370.45, running ARM64 on the M4, imported the local project sample, removed its background with Apple WebGPU and downloaded a transparent 1024 × 1365 PNG at `fceafbc`. The file contained 35,120 partially transparent pixels. The test exercised the browser download fallback. The native Save dialog remains unverified. [Run details](PROGRESS.md)
+
+## Reduced motion and final browser receipts
+
+The macOS walkthrough of `ece283a` exercised production Chrome and Playwright WebKit on desktop and phone profiles, with both motion preferences. In all four reduced-motion runs the measured interactions produced zero movement, scale or blur events. Pressed controls kept their original size. In the four normal-motion runs, the same pressed buttons scaled to 0.97. The automated accessibility suite also checks the import button and sample thumbnail with reduced motion enabled.
+
+On that commit the Mac production suites passed 140/140, including the nine accessibility and ten mobile-emulation cases. The Linux ARM64 accessibility suite also passed 9/9. Linux WPE lost four format-test legs, one route navigation and the emulated iPhone prepared-share page. The strict runner rejected all three affected suites. These results concern the Linux WPE test port; installed Safari, physical iOS and spoken assistive technology remain outside the verified matrix.

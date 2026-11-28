@@ -675,6 +675,34 @@ test("the GitHub wrapper reports a WPE skip despite npm success and preserves np
   assert.match(failure.summary, /incomplete \(command exit 17\)/);
 });
 
+test("saved real-model logs require exactly one named pass per integrity case", () => {
+  const root = mkdtempSync(join(tmpdir(), "cutout-real-log-"));
+  try {
+    const file = join(root, "advanced.log");
+    const args = [
+      fileURLToPath(new URL("./linux-ci.mjs", import.meta.url)),
+      "--verify-skips",
+      file,
+      "advanced",
+      "0",
+      "--real-models",
+    ];
+    const rows = REAL_MODEL_EXCLUSION.cases.map((name) => `✔ ${name} (1ms)`);
+    const verify = (lines) => {
+      const summary = `ℹ tests ${lines.length}\nℹ pass ${lines.length}\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0`;
+      writeFileSync(file, lines.concat(summary).join("\n"));
+      return spawnSync(process.execPath, args, { encoding: "utf8" });
+    };
+    assert.equal(verify(rows).status, 0);
+    const replaced = verify([rows[0], ...rows.slice(0, -1)]);
+    assert.equal(replaced.status, 1);
+    assert.match(replaced.stdout, /repeated real-model pass/);
+    assert.match(replaced.stdout, /declared real-model case did not pass/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("--verify-skips exits nonzero on an undeclared skip", () => {
   const root = mkdtempSync(join(tmpdir(), "cutout-linux-ci-verify-"));
   try {

@@ -126,9 +126,11 @@ for its RWIApplication to appear and become ready` (Safari 27.0.1). WebKit evide
   (`forced-colors: active` in Chromium).
 - **Real-model runs outside Chrome**: WebKit and the phone profiles used flat-art images,
   which take the colour-key path and skip the model. Enhance 2×/4× was not run.
-- **Motion and reduced motion**: not re-audited in this pass; the existing rules are in
-  design.md §6. The motion review skills (`improve-animations`, `animation-performance`,
-  `emil-design-eng`) and the combined `better-interface` review were not run before the
-  freeze.
 - **Scripted file download**: Chrome's save picker was not driven; the committed suites
   remove `showSaveFilePicker` to test the anchor download path.
+
+## Design acceptance follow-up
+
+The independent review at `af60ab0` walked 115 interface states per engine in Chrome and Playwright WebKit. It found that button presses, swatch presses, disclosure chevrons and thumbnail hover still moved when the operating system requested reduced motion. The correction in `ece283a` passed all nine production accessibility cases. The desktop and phone-profile walkthroughs recorded zero movement, scale or blur events in all four reduced-motion runs. Normal-motion press feedback remained at scale 0.97. [Compatibility results](COMPATIBILITY.md)
+
+Two findings remain P2. Reading pages reached about 89 characters per line on a wide viewport. At 960 × 540, equivalent to 200% zoom on a 1080p desktop, the pinned export footer left 99 pixels for the scrollable Adjust settings. The controls remained reachable. The council deferred both layout changes for this candidate. Spoken screen-reader output and physical phone interaction remain unverified.

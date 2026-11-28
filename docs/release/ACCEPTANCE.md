@@ -14,8 +14,9 @@
 ## Conditions for publication
 
 1. Require a successful CI run on the commit to be tagged, including strict Linux browser coverage. Treat a renderer crash or missing required browser run as an open gate. A historical green Actions badge does not satisfy this condition.
-2. Verify the unmodified candidate's checksum manifest and immutable image digest. A change to the commit or build-time site configuration requires a new rehearsal.
+2. Verify each distribution against its own checksum manifest and immutable image digest. The local identifiers below cover the rehearsal on its recorded host and origin. On authorized archive publication, verify the hosted artifacts against the signed SHA256SUMS. BuildKit adds per-run attestation metadata. A change to the commit or build-time site configuration requires a new rehearsal.
 3. Obtain the owner's explicit authorization before tagging or publishing. Registry promotion and GitHub OIDC attestations can be verified only after the authorized workflow runs. For a hosted launch, verify public DNS, TLS, headers, operator configuration and an actual removal on the intended domain.
+4. The first release is archive-only. The local OCI rehearsal covers both architectures. The tag workflow has no registry login or package-write permission. Base-image notice delivery and corresponding-source terms require review before public image distribution can be enabled. [Container provenance](../provenance.md#container-base-image)
 
 No public image, model mirror, site deployment, tag or release was created during this local rehearsal.
 
