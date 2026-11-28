@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Export the multi-platform release index locally. The publishing workflow copies these bytes.
+# Export the multi-platform OCI index for local verification.
 set -euo pipefail
 release=$(cd "${1:?pass artifact directory}" && pwd)
 archive=${2:?pass a new absolute OCI tar path}

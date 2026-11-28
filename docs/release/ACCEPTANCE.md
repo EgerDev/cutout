@@ -1,6 +1,6 @@
 # Cutout 0.1.0 acceptance
 
-**Conditional go for a local release candidate. Hold public publication.** The candidate is a weight-free source archive, prebuilt Node server and two Linux OCI platform images. Its build manifest names the exact Git commit, source archive, output archive and two CycloneDX inventories. The checksum file and OCI index digest identify the deliverables. The technical decision applies only to artifacts with a successful rehearsal for that commit.
+**Conditional GO for local evaluation. Hold public publication.** The intended public artifacts are the weight-free source and standalone Node server archives, their two CycloneDX inventories, the build manifest and SHA256SUMS. The release rehearsal separately retains a local OCI index, both Linux platform images and their corresponding-source bundle. Each verification below identifies the commit it covers.
 
 | Area                  | Acceptance evidence and limits                                                                                                                                                                                                                                                                                                  |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -14,8 +14,8 @@
 ## Conditions for publication
 
 1. Require a successful CI run on the commit to be tagged, including strict Linux browser coverage. Treat a renderer crash or missing required browser run as an open gate. A historical green Actions badge does not satisfy this condition.
-2. Verify each distribution against its own checksum manifest and immutable image digest. The local identifiers below cover the rehearsal on its recorded host and origin. On authorized archive publication, verify the hosted artifacts against the signed SHA256SUMS. BuildKit adds per-run attestation metadata. A change to the commit or build-time site configuration requires a new rehearsal.
-3. Obtain the owner's explicit authorization before tagging or publishing. Registry promotion and GitHub OIDC attestations can be verified only after the authorized workflow runs. For a hosted launch, verify public DNS, TLS, headers, operator configuration and an actual removal on the intended domain.
+2. Verify the public archive set against its checksum manifest and the local OCI rehearsal against its index digest. The local identifiers below cover the rehearsal on its recorded host and origin. On authorized archive publication, verify the hosted artifacts against the signed SHA256SUMS. BuildKit adds per-run attestation metadata. A change to the commit or build-time site configuration requires a new rehearsal.
+3. Obtain the owner's explicit authorization before tagging or publishing. Verify the GitHub OIDC attestations after the authorized archive workflow runs. For a hosted launch, verify public DNS, TLS, headers, operator configuration and an actual removal on the intended domain.
 4. The first release is archive-only. The local OCI rehearsal covers both architectures. The tag workflow has no registry login or package-write permission. Base-image notice delivery and corresponding-source terms require review before public image distribution can be enabled. [Container provenance](../provenance.md#container-base-image)
 
 No public image, model mirror, site deployment, tag or release was created during this local rehearsal.

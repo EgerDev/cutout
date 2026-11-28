@@ -222,15 +222,14 @@ Workflows:
   and tag `v*.*.*`. There is no `pull_request_target` and no `workflow_run`.
 - Top-level permissions are `contents: read`, `permissions: {}` on release, or
   `read-all` on scorecard with a tighter job. CodeQL and scorecard add
-  `security-events: write`. Release adds `contents: write`, `packages: write`,
+  `security-events: write`. The archive release adds `contents: write`,
   `id-token: write`, and `attestations: write` only on the tag-triggered job.
 - Checkout uses `persist-credentials: false`.
 - Every `uses:` is a 40-character SHA with a version comment. Those SHAs match the tags.
 - `run:` scripts do not interpolate `github.event` issue or pull-request text.
   `GITHUB_REF_NAME` and `github.sha` are used as data. `UPTIME_URL` is a repository
   variable, quoted when it is expanded into a command.
-- The only token in a workflow is `secrets.GITHUB_TOKEN` on the release image login
-  and release publish. No other `secrets.*` reference is in `.github/workflows/`.
+- The archive publication step passes the workflow-scoped `github.token` to the GitHub CLI. The release workflow has no package-write permission or registry login.
 - CI and Docker install with `npm ci --ignore-scripts` and then run
   `node scripts/patch-dependencies.mjs`. The audit step refuses a moderate advisory
   in production dependencies and a high advisory anywhere.

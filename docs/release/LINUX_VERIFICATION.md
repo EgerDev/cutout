@@ -80,3 +80,5 @@ The ordinary Linux ARM64 Playwright Docker run on `cb7f733ab664cff9f9de16fd5c18c
 | UI audit          |     23 |      1 |       1 | WPE lost a target during saved-workspace and download checks.                                           |
 
 Both job environments installed dependencies and the production build passed. These selected suites establish a reproducible Linux gate failure. They are not a complete CI matrix.
+
+Independent follow-up on Linux ARM64 at `cb7f733` reproduced a WPE page-process crash in 13 of 16 isolated pixel-suite runs and in all three full format runs. The AVIF encoder produced valid bytes before one later operation lost the page. The traced browser processes exited normally. A page-process core recorded SIGSEGV, and stripped symbols prevent identification of the precise WebKit function. The DMABUF atlas and vblank timer settings tested in this follow-up both continued to crash. Missing encoded outputs also prevented the associated cross-decoder comparisons. The strict coverage requirement remains in place.
