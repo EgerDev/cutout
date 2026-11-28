@@ -35,3 +35,20 @@ Two clean builds on macOS ARM64 with Node 24.22.0, npm 11.19.1 and an unset SITE
 The first frozen format run at `af60ab0` exposed an invalid blank-frame test. On macOS Chrome, creating an ImageBitmap from an OffscreenCanvas without a rendering context threw before the pixel verifier could inspect it. The HEIC fallback decoded the healthy bytes. Allocating a 2D context in the test produced the intended transparent bitmap. At the candidate commit all 35 Mac format tests passed. Both Chrome and WebKit refused blank and corrupt HEIC, displayed the export error and kept the saved flag clear. The candidate's application code is identical to `af60ab0`.
 
 The strict Linux ARM64 formats run failed on a WPE WebKit renderer closure. The raw command reported 30 passes and one skip. The coverage verifier rejected the named encoder skip. This failure prevents a public GO. Hosted CI on the intended release commit, the required contributor certification and explicit publication authorization remain outstanding.
+
+## Archive-only release candidate · RC3
+
+**Conditional GO for local evaluation. NO-GO for public release.** The frozen source is `9ce5a1190f4cdb5d9aadd830076fe3f0f213b964` on `release/0.1.0-rc3`. The version remains 0.1.0. This candidate's potential public distribution consists of the source and standalone server archives, source and runtime CycloneDX inventories, build manifest and SHA-256 checksums. The workflow has no registry login or package-write permission. The prepared OCI index and Alpine sources are for local review.
+
+| Subject                        | SHA-256                                                            |
+| ------------------------------ | ------------------------------------------------------------------ |
+| Source archive, 449 files      | `b5bacf8d573eea08e3c76064855308eeda1c2ad09d86d71f390b689a06d9833e` |
+| Standalone server, 377 files   | `e1d1dda880761567a0b20c04f8fce0f755afc1f1b1776a06b82d80679aa8ffab` |
+| Local OCI index                | `fc7ab9f84728f7a7b665b4f75cd05ce11e5aa3dd28cd23a17f1c84a60b69a8ce` |
+| Local base-image source bundle | `5439b86be6e0c8fb2e3a5c5a8e90e9a430c56ff9c56ecf8b7d6877d620c0faf5` |
+
+Two clean macOS builds reproduced the complete release checksum manifest. A separate Linux ARM64 build from the frozen Git tree reproduced both archives and both SBOMs byte-for-byte with Node 24.22.0 and npm 11.19.1. The build manifests record their individual platform. Both packaged Linux architectures verified every application file, booted and returned the candidate commit. The isolated HTTPS Compose stack upgraded from the retained `ece283a` image and rolled back to it. A separate ARM64 Dockerfile build booted the same source commit. A real Docker save of that image and the dual-architecture rehearsal yielded the same inventory of Alpine package sources.
+
+The sorted release file checksums and the two SBOMs validated locally. The serial unit run passed 1,173/1,173 with zero skips. The final Linux ARM64 formats run recorded 30 passes and two skipped WPE subtests. Its strict verifier failed. An ordinary npm exit of zero for that run does not satisfy the release gate.
+
+Outstanding public gates include strict browser CI on the release commit, DCO certification by an authorized contributor, and explicit authorization to publish. An archive release would use its own hosted build attestations. Public image promotion stays disabled pending base-image notice and source-delivery review. A hosted launch additionally needs real DNS/TLS and deployment verification. Installation on a physical phone, installed Safari automation and spoken screen-reader output remain unverified.
