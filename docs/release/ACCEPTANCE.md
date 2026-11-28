@@ -18,3 +18,19 @@
 3. Obtain the owner's explicit authorization before tagging or publishing. Registry promotion and GitHub OIDC attestations can be verified only after the authorized workflow runs. For a hosted launch, verify public DNS, TLS, headers, operator configuration and an actual removal on the intended domain.
 
 No public image, model mirror, site deployment, tag or release was created during this local rehearsal.
+
+## Frozen local rehearsal · 2026-11-28 UTC
+
+The reviewed 0.1.0 source is `cb7f733ab664cff9f9de16fd5c18c114d0ebe02e` on the local `release/candidate-0.1.0` branch. It descends from the public baseline through two release-automation commits. The engineering branches and their sign-offs are outside that ancestry. A contributor who can personally certify the Developer Certificate of Origin must supply the sign-off required by CONTRIBUTING before upstream integration. A resulting new commit needs its own verification.
+
+Two clean builds on macOS ARM64 with Node 24.22.0, npm 11.19.1 and an unset SITE_URL produced identical checksum manifests. Independent comparison matched the bytes, modes and timestamps of all 447 source members to the exported Git tree and the source SBOM. Both CycloneDX inventories passed schema and reference validation. Each Linux image contained all 377 inventoried application files. Both architectures served the recorded commit. Standalone and isolated HTTPS Compose checks exercised a previous local 0.1.0 build, this candidate and rollback to the previous build.
+
+| Subject                 | SHA-256                                                            |
+| ----------------------- | ------------------------------------------------------------------ |
+| Source archive          | `6a788251d210446c02aabc8eda4621cc4af670e119962844a272e4966a48eba6` |
+| Prebuilt server archive | `5f0339479d7d5b81c3ef2d4f0158825bed939aba171ec4e27bc7c11c3b68ce13` |
+| Local OCI index         | `0c8436ec5375c0edc351f86b9f2b87ba232ffaf2adbeea8b8ee398fced8ac85b` |
+
+The first frozen format run at `af60ab0` exposed an invalid blank-frame test. On macOS Chrome, creating an ImageBitmap from an OffscreenCanvas without a rendering context threw before the pixel verifier could inspect it. The HEIC fallback decoded the healthy bytes. Allocating a 2D context in the test produced the intended transparent bitmap. At the candidate commit all 35 Mac format tests passed. Both Chrome and WebKit refused blank and corrupt HEIC, displayed the export error and kept the saved flag clear. The candidate's application code is identical to `af60ab0`.
+
+The strict Linux ARM64 formats run failed on a WPE WebKit renderer closure. The raw command reported 30 passes and one skip. The coverage verifier rejected the named encoder skip. This failure prevents a public GO. Hosted CI on the intended release commit, the required contributor certification and explicit publication authorization remain outstanding.

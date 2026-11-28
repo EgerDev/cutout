@@ -66,3 +66,17 @@ bash scripts/linux-ci-suite.sh formats
 ```
 
 The wrapper preserves the raw output at `$RUNNER_TEMP/test-formats.log` and fails on either a test failure or an undeclared skip. SHA-256 receipts for the GTK trial are `10c8df5c6e7c1fc16d9978b6834eebfc37f3b025cfd4b383b00106fa3d168826` for the initial formats trial, `3c74fdcc95797bd4ec0b40f8ae0e48643ae7d94acce955b574941f865d464d93` for the candidate launcher formats run and `f8a9cb183296c9784ce0802e047dfe015e6fab568d8719440e3e750e0e762c36` for mobile.
+
+## Frozen 0.1.0 candidate
+
+The ordinary Linux ARM64 Playwright Docker run on `cb7f733ab664cff9f9de16fd5c18c114d0ebe02e` produced these strict results. The local host was an Apple Silicon Mac. The amd64 container boot check in the release rehearsal used emulation. Hosted GitHub Actions on x64 has not run this commit.
+
+| Suite             | Passed | Failed | Skipped | Observation                                                                                             |
+| ----------------- | -----: | -----: | ------: | ------------------------------------------------------------------------------------------------------- |
+| Mobile emulation  |     10 |      0 |       0 | The changed short-screen editor paths passed.                                                           |
+| Formats           |     30 |      0 |       1 | A WPE encoder renderer closed. The strict verifier rejected the skip.                                   |
+| Production routes |      1 |      1 |       0 | Chromium navigated the aliases. The WPE page crashed during navigation.                                 |
+| Production ingest |     76 |     19 |       3 | Multiple WPE launch, cancellation and native-export cases lost their page, including three named skips. |
+| UI audit          |     23 |      1 |       1 | WPE lost a target during saved-workspace and download checks.                                           |
+
+Both job environments installed dependencies and the production build passed. These selected suites establish a reproducible Linux gate failure. They are not a complete CI matrix.
