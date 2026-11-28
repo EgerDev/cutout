@@ -51,12 +51,11 @@ local build (`npm run build && npm start`) is the best place to experiment.
 ## Accepted risks
 
 - **Model integrity has a defined scope.** On HTTPS and localhost, every pinned
-  background-removal model file is checked against its SHA-256 before caching,
+  background-removal and depth model file is checked against its SHA-256 before caching,
   parsing or inference, including reads from the browser cache. Unknown revisions,
   files and mismatched bytes are refused (`src/lib/removal-model-specs.ts` and
-  `src/lib/removal-model-integrity.ts`). Plain-HTTP LAN origins without WebCrypto
-  cannot perform this check. Optional enhancement and depth models are pinned to
-  revisions but are outside this removal-integrity wrapper. Hash verification
+  `src/lib/removal-model-integrity.ts`). Insecure origins without WebCrypto cannot perform this check. Swin2SR enhancement
+  is withdrawn pending a verified licence for the conversions. Hash verification
   establishes byte identity, not that a model or runtime is free of vulnerabilities.
   WebAssembly/WebGPU isolation reduces exposure; it does not make runtime exploits
   impossible. A compromised optional-model host, browser or runtime remains a risk.

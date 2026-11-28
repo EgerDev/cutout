@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import type { QueueItem, WorkspaceState } from "./workspace-types.ts";
 import { runtime } from "./workspace-runtime.ts";
+import { ENHANCE_WITHDRAWN_MESSAGE } from "./model-notices.ts";
 
 type RemovalOptions = {
   signal?: AbortSignal;
@@ -75,6 +76,14 @@ const stubs: Record<string, string> = {
   "./enhance": `export const enhanceFile = (file, options) =>
     globalThis.__cutoutEnhance(file, options);`,
   "./editor/alpha": "export const maskWith = async () => null;",
+  // The real notices, with Enhance's gate switchable by a test (Swin2SR is withdrawn; the
+  // store's own enhancement contract still runs with the gate opened here, never in the app).
+  "./model-notices": `import { ENHANCE_OFFERED as real } from ${JSON.stringify(
+    new URL("./model-notices.ts", import.meta.url).href,
+  )};
+    export * from ${JSON.stringify(new URL("./model-notices.ts", import.meta.url).href)};
+    export let ENHANCE_OFFERED = real;
+    globalThis.__cutoutOpenEnhance = (open) => { ENHANCE_OFFERED = open ? true : real; };`,
 };
 const hooks = registerHooks({
   resolve(specifier, context, next) {
@@ -161,6 +170,18 @@ function seed(items: QueueItem[], over: Partial<WorkspaceState> = {}) {
     ...over,
   });
 }
+
+test("selecting the image that is already open keeps its metadata report", () => {
+  seed([item("a", "done"), item("b", "done")]);
+  const report = { extras: true, fields: [], allTags: [] };
+  set({ metadata: report });
+  // Nothing reloads the report while the source stays the same: dropping it here hid
+  // "Download original, cleaned" until another image was opened.
+  get().selectItem("a");
+  assert.equal(get().metadata, report);
+  get().selectItem("b");
+  assert.equal(get().metadata, null, "another image must not show this one's report");
+});
 
 test("stop preserves finished results and prevents the next queued claim", async () => {
   const done = item("a", "done", {
@@ -340,7 +361,28 @@ test("an old job unwinding cannot mutate a newer upload", async () => {
   assert.equal(get().items[0]!.status, "done");
 });
 
-test("stop leaves a concurrent enhancement and the shared run signal alone", async () => {
+test("withdrawn Enhance refuses before touching the item, a controller or the model", async () => {
+  const done = item("e", "done", {
+    resultBlob: new Blob(["r"], { type: "image/png" }),
+    resultUrl: "blob:result-e",
+    width: 2,
+    height: 2,
+  });
+  seed([done], { activeId: "e", phase: "result" });
+  const before = get().items[0];
+  await get().enhanceActive({ scale: 4, keepCutout: true });
+  assert.equal(enhancePending, null, "the enhance model was asked for");
+  assert.equal(get().enhancing, null);
+  assert.equal(runtime.itemAborts.has("e"), false, "a controller was created");
+  assert.equal(get().items[0], before, "the item changed");
+  assert.equal(get().phase, "result");
+  assert.equal(get().errorMessage, ENHANCE_WITHDRAWN_MESSAGE);
+});
+
+test("stop leaves a concurrent enhancement and the shared run signal alone", async (t) => {
+  const open = (globals as { __cutoutOpenEnhance?: (open: boolean) => void }).__cutoutOpenEnhance!;
+  open(true);
+  t.after(() => open(false));
   const done = item("e", "done", {
     resultBlob: new Blob(["r"], { type: "image/png" }),
     resultUrl: "blob:result-e",

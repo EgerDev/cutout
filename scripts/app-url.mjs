@@ -29,7 +29,7 @@ export const appCandidates = (...fallbacks) =>
   process.env.APP_URL ? [process.env.APP_URL] : fallbacks;
 
 /**
- * The page URL with `?e2e`, which makes a production build expose its store to tests as
+ * The page URL with `?e2e`, which makes an automated production browser expose its store to tests as
  * `window.__cutoutTest` (dev builds always do).
  */
 export function e2eUrl(base, route = "/") {

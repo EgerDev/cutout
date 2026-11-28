@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { ESLint } from "eslint";
@@ -53,4 +54,15 @@ test("patched globs preserve ESLint's source selection and generated-file exclus
   });
   assert.equal(result.errorCount, 0);
   assert.equal(result.warningCount, 0);
+});
+
+test("external GitHub Actions are pinned to full commit IDs", () => {
+  const directory = new URL("../.github/workflows/", import.meta.url);
+  for (const file of readdirSync(directory).filter((name) => /\.ya?ml$/.test(name))) {
+    const workflow = readFileSync(new URL(file, directory), "utf8");
+    for (const [, action] of workflow.matchAll(/^\s*(?:-\s*)?uses:\s*["']?([^#\s"']+)/gm)) {
+      if (action.startsWith("./")) continue;
+      assert.match(action, /@[a-f0-9]{40}$/, `${file}: ${action}`);
+    }
+  }
 });

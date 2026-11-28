@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import nodeTest from "node:test";
 import { appCandidates } from "./app-url.mjs";
-import { launchChrome, tolerantTest } from "./chrome.mjs";
+import { launchGraphicsChrome } from "./graphics-chrome.mjs";
+import { tolerantTest } from "./chrome.mjs";
 
 // A "WebKit …" test skips if Linux WPE WebKit crashes.
 const test = tolerantTest(nodeTest, (name) => name.startsWith("WebKit "));
@@ -12,7 +13,7 @@ import { requireCutout } from "./require-server.mjs";
 const appUrl = await requireCutout(appCandidates("http://127.0.0.1:8080/"));
 
 test("disposing a superseded renderer preserves the replacement canvas context", async (t) => {
-  const browser = await launchChrome();
+  const browser = await launchGraphicsChrome();
   try {
     const page = await browser.newPage();
     await page.goto(appUrl);
@@ -57,7 +58,7 @@ test("disposing a superseded renderer preserves the replacement canvas context",
 });
 
 test("a failed WebGPU resize upload recovers on the next healthy paint", async (t) => {
-  const browser = await launchChrome();
+  const browser = await launchGraphicsChrome();
   try {
     const page = await browser.newPage();
     await page.goto(appUrl);
@@ -192,7 +193,7 @@ test("a failed WebGPU resize upload recovers on the next healthy paint", async (
 });
 
 test("manual compare declines mismatched tiles and recovers with the packed compositor", async (t) => {
-  const browser = await launchChrome();
+  const browser = await launchGraphicsChrome();
   try {
     const page = await browser.newPage();
     await page.goto(appUrl);
@@ -270,7 +271,7 @@ test("manual compare declines mismatched tiles and recovers with the packed comp
 });
 
 test("manual WebGPU atlas faults release candidates and preserve exact identity retries", async (t) => {
-  const browser = await launchChrome();
+  const browser = await launchGraphicsChrome();
   try {
     const page = await browser.newPage();
     await page.goto(appUrl);

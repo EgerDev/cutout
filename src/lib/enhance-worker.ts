@@ -4,6 +4,7 @@
  * churns through its tiles.
  */
 import { loadPipeline } from "./enhance.ts";
+import { ENHANCE_WITHDRAWN_MESSAGE, offersModel } from "./model-notices.ts";
 
 type WorkerRequest =
   | { type: "load"; model: string }
@@ -13,6 +14,8 @@ let pending: ReturnType<typeof loadPipeline> | null = null;
 let tf: ReturnType<typeof import("./transformers.ts").transformers> | null = null;
 
 async function load(model: string) {
+  // A withdrawn model (model-notices.ts) is refused before Transformers.js is imported.
+  if (!offersModel(model)) throw new Error(ENHANCE_WITHDRAWN_MESSAGE);
   tf ??= (await import("./transformers.ts")).transformers();
   return loadPipeline(model, (fraction) => postMessage({ type: "progress", fraction }));
 }

@@ -7,12 +7,17 @@ const verifiedAppUrl = (await requireCutout(appCandidates("http://127.0.0.1:8080
 import assert from "node:assert/strict";
 import test from "node:test";
 import { launchChrome } from "./chrome.mjs";
+import { openEnhanceGate, refuseSwin2sr } from "./enhance-gate.mjs";
 
 for (const action of ["reset", "replace", "cancel"]) {
   test(`releases enhancement controllers when the user chooses ${action}`, async () => {
     const browser = await launchChrome();
     try {
       const page = await browser.newPage();
+      // Swin2SR is withdrawn: the store's controller contract runs behind a test-only open
+      // gate, and any Swin2SR request is refused (the store refusal is in advanced-tools).
+      await openEnhanceGate(page);
+      const swin2sr = await refuseSwin2sr(page);
       await page.goto(verifiedAppUrl);
       await page.waitForFunction(() => Boolean(window.__cutoutTest?.useWorkspace));
       // Given a real workspace item and enhancement before its first async boundary.
@@ -58,6 +63,7 @@ for (const action of ["reset", "replace", "cancel"]) {
       assert.equal(report.aborted, true, "The discarded enhancement signal stayed live");
       assert.equal(report.retained, false, "The discarded enhancement controller stayed cached");
       assert.equal(report.enhancing, null);
+      assert.deepEqual(swin2sr, [], "a Swin2SR file was requested");
     } finally {
       await browser.close();
     }

@@ -14,6 +14,14 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const marker = "# Cutout Linux CI software WebGPU";
 
+export const swiftShaderArgs = [
+  "--enable-unsafe-webgpu",
+  "--ignore-gpu-blocklist",
+  "--use-angle=swiftshader",
+  "--use-vulkan=swiftshader",
+  "--enable-features=Vulkan",
+];
+
 export function softwareChromeScript(binary) {
   const quoted = `'${binary.replaceAll("'", "'\\''")}'`;
   return `#!/bin/sh
@@ -24,7 +32,7 @@ if [ "\${CUTOUT_SOFTWARE_WEBGPU:-1}" = "0" ]; then exec ${quoted} "$@"; fi
 for arg in "$@"; do
   if [ "$arg" = "--disable-gpu" ]; then exec ${quoted} "$@"; fi
 done
-exec ${quoted} "$@" --enable-unsafe-webgpu --ignore-gpu-blocklist --use-angle=swiftshader --use-vulkan=swiftshader --enable-features=Vulkan
+exec ${quoted} "$@" ${swiftShaderArgs.join(" ")}
 `;
 }
 

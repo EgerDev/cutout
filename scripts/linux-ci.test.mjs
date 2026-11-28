@@ -34,13 +34,16 @@ import {
 
 test("Linux harness covers every npm suite in ci.yml", () => {
   const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const expected = [...workflow.matchAll(/npm run (test:[\w:]+|typecheck|lint|build)/g)].map(
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const suites = Object.keys(pkg.scripts)
+    .filter((name) => name.startsWith("test:"))
+    .map((name) => name.slice(5));
+  const checked = [...workflow.matchAll(/bash scripts\/linux-ci-suite\.sh ([\w:]+)/g)].map(
     (m) => m[1],
   );
-  const actual = Object.values(jobs)
-    .flat()
-    .map((s) => (["typecheck", "lint", "build"].includes(s) ? s : `test:${s}`));
-  for (const name of expected) assert.ok(actual.includes(name), `Missing CI command: ${name}`);
+  assert.deepEqual(checked.sort(), suites.sort());
+  assert.doesNotMatch(workflow, /npm run test:/, "GitHub test commands must verify their coverage");
+  for (const suite of suites) assert.ok(Object.values(jobs).flat().includes(suite), suite);
   assert.deepEqual(Object.keys(jobs), ["test", "dev-server", "model-host", "docker"]);
 });
 
@@ -212,6 +215,26 @@ test("--verify-skips accepts only the exact declared set or a strict no-skip run
   assert.equal(verifySkips("ℹ skipped 1\n").ok, false);
 });
 
+test("CI rejects diagnostic-only WPE omissions, reason-bearing spec skips and partial compound suites", () => {
+  const scope = { job: "test", step: "mobile" };
+  const clean = "ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n";
+  const skip = "  ﹣ a real browser check / WebKit (0.1ms) # Linux WPE WebKit target closed";
+  const skipped = clean.replace("pass 1", "pass 0").replace("skipped 0", "skipped 1");
+  const report = verifySkips(`${skip}\n${skipped}`, scope, 1);
+  assert.deepEqual(report.unexpected, ["a real browser check / WebKit"]);
+  assert.equal(
+    verifySkips(`ℹ WebKit leg skipped: Linux WPE WebKit crashed\n${clean}`, scope, 1).ok,
+    false,
+  );
+  assert.equal(
+    verifySkips(`${specSkips(REAL_MODEL_EXCLUSION.cases)}\n${FULL_SUMMARY}`, scope, 1).ok,
+    false,
+  );
+  assert.equal(verifySkips(clean, scope, 2).ok, false);
+  assert.equal(verifySkips(clean + clean.replace("ℹ todo 0\n", ""), scope, 2).ok, false);
+  assert.equal(verifySkips(clean + clean, scope, 2).ok, true);
+});
+
 test("--verify-skips rejects failed, cancelled, todo and incomplete logs", () => {
   const declared = specSkips(REAL_MODEL_EXCLUSION.cases);
   // A failed required test with the valid ten exclusions — a tee'd failure must not pass.
@@ -362,6 +385,23 @@ function invokeHarness(bin, argv) {
   );
 }
 
+test("only the UI and editor suites opt into the scoped SwiftShader launcher", (t) => {
+  const { bin, logs, argsFile, cleanup } = fakeDockerHarness(ALL_PASS_LOG);
+  t.after(cleanup);
+  writeFileSync(join(logs, "source", "scripts", "graphics-chrome.mjs"), "// fixture");
+  for (const step of ["ui", "editor", "removal"]) {
+    const run = invokeHarness(bin, ["--logs", logs, "--job", "dev-server", "--step", step]);
+    assert.equal(run.status, 0, run.stderr);
+    const commands = readFileSync(argsFile, "utf8").split("\n");
+    const suite = commands.find(
+      (line) => line.startsWith("exec ") && line.endsWith(`npm run test:${step}`),
+    );
+    assert.ok(suite, `ran the complete ${step} recipe`);
+    assert.equal(suite.includes("CUTOUT_GRAPHICS_BACKEND=swiftshader"), step !== "removal");
+    assert.ok(suite.includes("CUTOUT_SOFTWARE_WEBGPU=0"));
+  }
+});
+
 test("the ordinary lane tolerates exactly the declared opt-in skips", () => {
   const { bin, logs, cleanup } = fakeDockerHarness(DECLARED_LOG);
   try {
@@ -433,7 +473,10 @@ test("named skips the summary does not count fail the ordinary lane", () => {
     assert.equal(result.status, 1);
     const row = JSON.parse(readFileSync(join(logs, "results.jsonl"), "utf8"));
     assert.equal(row.status, "fail");
-    assert.deepEqual(row.unexpectedSkips, ["10 named skip(s) have no matching summary count"]);
+    assert.deepEqual(row.unexpectedSkips, [
+      "suite summary accounts for 1 of 11 tests",
+      "10 named skip(s) have no matching summary count",
+    ]);
   } finally {
     cleanup();
   }
@@ -589,6 +632,47 @@ test("a single-step resume of a stale-workdir container refuses with a remedy", 
   } finally {
     cleanup();
   }
+});
+
+test("the GitHub wrapper reports a WPE skip despite npm success and preserves npm failure", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cutout-ci-suite-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const summary = join(root, "summary.md");
+  const log = join(root, "sample.log");
+  const runner = fileURLToPath(new URL("./linux-ci-suite.sh", import.meta.url));
+  writeFileSync(join(root, "npm"), '#!/bin/sh\ncat "$SAMPLE_LOG"\nexit "$SAMPLE_EXIT"\n', {
+    mode: 0o755,
+  });
+  const run = (sample, exit) => {
+    writeFileSync(log, sample);
+    writeFileSync(summary, "");
+    const result = spawnSync("bash", [runner, "mobile"], {
+      cwd: fileURLToPath(new URL("../", import.meta.url)),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${root}${delimiter}${process.env.PATH}`,
+        RUNNER_TEMP: root,
+        GITHUB_STEP_SUMMARY: summary,
+        SAMPLE_LOG: log,
+        SAMPLE_EXIT: String(exit),
+      },
+    });
+    assert.ifError(result.error);
+    return { status: result.status, summary: readFileSync(summary, "utf8") };
+  };
+  const clean = "# tests 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n";
+  assert.equal(run(clean, 0).status, 0);
+  const crash = run(
+    "ok 1 - iPhone case # SKIP Linux WPE WebKit target closed\n" +
+      clean.replace("pass 1", "pass 0").replace("skipped 0", "skipped 1"),
+    0,
+  );
+  assert.equal(crash.status, 1);
+  assert.match(crash.summary, /incomplete .*skipped 1.*Linux WPE WebKit/);
+  const failure = run(clean, 17);
+  assert.equal(failure.status, 17);
+  assert.match(failure.summary, /incomplete \(command exit 17\)/);
 });
 
 test("--verify-skips exits nonzero on an undeclared skip", () => {

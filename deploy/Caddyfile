@@ -1,6 +1,5 @@
 {$CUTOUT_DOMAIN} {
-  # Access log to stdout; compose rotates it (10 MB x 3). Photos never reach the server.
-  log
+  # Access logs are off by default. Launch URLs may contain private source links.
   encode zstd gzip
 
   # Optional model mirror (build with VITE_MODEL_HOST=https://<domain>/models/): serve a

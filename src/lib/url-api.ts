@@ -104,8 +104,11 @@ const NOT_IMAGE = "The link is not an image.";
 const NO_SVG = "SVG links aren’t supported. Link a PNG, JPG or WebP instead.";
 /** Exact types only. A parameter after ";" is fine, but "image/png, text/html", a tab or a
  *  stray byte all passed startsWith("image/"), and the first one became a type Chromium
- *  renders as a page. */
+ *  renders as a page. The two generic binary types are what object storage sends for an
+ *  image uploaded without one; the File's type comes from its bytes either way (launchFile). */
 const LAUNCH_TYPES = new Set([
+  "application/octet-stream",
+  "binary/octet-stream",
   "image/png",
   "image/x-png",
   "image/apng",
@@ -164,6 +167,9 @@ export async function fetchLaunchSource(url: string, name: string | null): Promi
     }
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     let size = 0;
+    // A generic type promises nothing: stop at the first bytes unless they are an image's,
+    // instead of downloading up to 50 MB of something else first.
+    let unproven = type.endsWith("/octet-stream");
     const reader = response.body?.getReader();
     try {
       for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
@@ -174,6 +180,13 @@ export async function fetchLaunchSource(url: string, name: string | null): Promi
           throw new Error(TOO_LARGE);
         }
         chunks.push(part.value);
+        if (unproven && size >= 64) {
+          unproven = false;
+          if (!sniffRasterType(head(chunks, 64))) {
+            void reader?.cancel();
+            throw notImage(chunks);
+          }
+        }
       }
     } catch (error) {
       if (stalled) throw new Error(TOO_SLOW, { cause: error });
@@ -190,9 +203,11 @@ export async function fetchLaunchSource(url: string, name: string | null): Promi
 function launchFile(chunks: Uint8Array<ArrayBuffer>[], name: string | null, url: string) {
   const type = sniffRasterType(head(chunks, 64));
   // SVG can carry script; a blob: URL of it would run as this origin.
-  if (!type) throw new Error(startsWithMarkup(chunks) ? NO_SVG : NOT_IMAGE);
+  if (!type) throw notImage(chunks);
   return new File(chunks, name ?? nameFromUrl(url, type), { type });
 }
+
+const notImage = (chunks: Uint8Array[]) => new Error(startsWithMarkup(chunks) ? NO_SVG : NOT_IMAGE);
 
 /** The first bytes, joined across chunks: a host may send them one at a time. */
 function head(chunks: Uint8Array[], length: number) {

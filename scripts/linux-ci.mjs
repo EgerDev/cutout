@@ -85,7 +85,9 @@ export const REAL_MODEL_PROFILE = "/tmp/real-model-profile";
 /** Skipped test names from a node:test spec (`﹣`) or TAP (`ok N - … # SKIP`) log. */
 export function skippedTestNames(log) {
   const names = [];
-  for (const match of log.matchAll(/^\s*﹣\s+(.+?)(?:\s*\([\d.]+ms\))?\s*# SKIP\b.*$/gm))
+  for (const match of log.matchAll(
+    /^[ \t]*﹣[ \t]+(.+?)(?:[ \t]*\([\d.]+ ?ms\))?[ \t]+# [^\n]*$/gm,
+  ))
     names.push(match[1]);
   for (const match of log.matchAll(/^\s*ok\s+\d+\s+-\s+(.+?)\s*# SKIP\b.*$/gm))
     names.push(match[1]);
@@ -139,19 +141,31 @@ export function unexpectedSkips(names, { job, step, realModels = false }) {
  * account for is never ok. Nothing skipped at all also passes — a strict
  * real-model run is never a violation.
  */
-export function verifySkips(log) {
+export function verifySkips(log, scope, expectedRuns) {
   const names = skippedTestNames(log);
   const totals = tapTotals(log);
-  const unexpected = names.length
-    ? unexpectedSkips(names, { job: REAL_MODEL_EXCLUSION.job, step: REAL_MODEL_EXCLUSION.step })
-    : [];
-  const keys = ["tests", "pass", "fail", "cancelled", "skipped", "todo"];
-  if (!(totals.tests > 0) || keys.some((key) => totals[key] === null)) {
+  const unexpected =
+    scope || names.length ? unexpectedSkips(names, scope ?? REAL_MODEL_EXCLUSION) : [];
+  // Older format suites printed a diagnostic while node:test counted a pass.
+  if (/^[ \t]*(?:ℹ|#) WebKit leg skipped:/m.test(log))
+    unexpected.push("WebKit leg skipped without a subtest");
+  const runs = log
+    .split(/^(?=(?:#|ℹ) tests \d+$)/m)
+    .filter((part) => /^(?:#|ℹ) tests \d+/.test(part));
+  if (expectedRuns !== undefined && runs.length !== expectedRuns)
+    unexpected.push(`expected ${expectedRuns} node:test summaries, found ${runs.length}`);
+  const summaries = runs.map(tapTotals);
+  if (
+    !summaries.length ||
+    summaries.some((run) => !(run.tests > 0) || Object.values(run).includes(null))
+  ) {
     unexpected.push("missing or incomplete suite summary in the log");
   } else {
-    const accounted = totals.pass + totals.fail + totals.cancelled + totals.skipped + totals.todo;
-    if (accounted !== totals.tests)
-      unexpected.push(`suite summary accounts for ${accounted} of ${totals.tests} tests`);
+    for (const run of summaries) {
+      const accounted = run.pass + run.fail + run.cancelled + run.skipped + run.todo;
+      if (accounted !== run.tests)
+        unexpected.push(`suite summary accounts for ${accounted} of ${run.tests} tests`);
+    }
     for (const key of ["fail", "cancelled", "todo"])
       if (totals[key] > 0) unexpected.push(`${totals[key]} ${key} test(s) in the log`);
     if (names.length !== totals.skipped)
@@ -163,8 +177,15 @@ export function verifySkips(log) {
   }
   return {
     ok: unexpected.length === 0,
+    totals,
     namedSkips: names,
-    declared: `the exact ${REAL_MODEL_EXCLUSION.count} '${REAL_MODEL_EXCLUSION.prefix}' cases in scripts/browser-model-cache.mjs (${REAL_MODEL_EXCLUSION.job}/${REAL_MODEL_EXCLUSION.step})`,
+    declared:
+      scope &&
+      (scope.job !== REAL_MODEL_EXCLUSION.job ||
+        scope.step !== REAL_MODEL_EXCLUSION.step ||
+        scope.realModels)
+        ? "none"
+        : `the exact ${REAL_MODEL_EXCLUSION.count} '${REAL_MODEL_EXCLUSION.prefix}' cases in scripts/browser-model-cache.mjs (${REAL_MODEL_EXCLUSION.job}/${REAL_MODEL_EXCLUSION.step})`,
     unexpected,
   };
 }
@@ -281,7 +302,7 @@ async function main() {
   if (args.includes("--help")) {
     console.log(
       "node scripts/linux-ci.mjs --logs ABSOLUTE_DIR [--ref HEAD] [--job all|test|dev-server|model-host|docker] [--step STEP] [--lock ABSOLUTE_DIR] [--port 9310] [--real-models] [--cleanup]\n" +
-        "node scripts/linux-ci.mjs --verify-skips LOGFILE\n" +
+        "node scripts/linux-ci.mjs --verify-skips LOGFILE [SUITE [COMMAND_EXIT]]\n" +
         "Use one --step per invocation for bounded runs. Reuse --logs to resume; --cleanup removes only this run's containers/compose volumes. Never runs host npm or mounts node_modules.\n" +
         `Ordinary runs tolerate exactly ${REAL_MODEL_EXCLUSION.count} named skips: the '${REAL_MODEL_EXCLUSION.prefix}' opt-in cases in scripts/browser-model-cache.mjs, matched by exact name — a missing, renamed, extra or duplicated case fails — which need RUN_REAL_MODELS=1 and MODEL_CACHE_PROFILE that never enter the container unflagged. ` +
         `--real-models propagates both for the ${REAL_MODEL_EXCLUSION.step} step, persists the model cache at <logs>/real-model-profile, and requires --lock; it tolerates no skips and requires each declared case to pass under its own name, and it exercises software WebGPU, so the Mac run remains the hardware gate. ` +
@@ -292,10 +313,47 @@ async function main() {
   const verifyAt = args.indexOf("--verify-skips");
   if (verifyAt !== -1) {
     const file = args[verifyAt + 1];
-    if (!file || args.length > 2)
-      throw new Error("--verify-skips takes exactly one suite log file");
-    const verdict = verifySkips(readFileSync(resolve(file), "utf8"));
+    const suite = args[verifyAt + 2];
+    const status = args[verifyAt + 3] ?? "0";
+    if (verifyAt !== 0 || !file || args.length > 4 || !/^\d+$/.test(status))
+      throw new Error(
+        "--verify-skips takes a log file, optional suite name and optional numeric exit code",
+      );
+    const log = readFileSync(resolve(file), "utf8");
+    let scope, expectedRuns;
+    if (suite) {
+      const job = ["test", "dev-server"].find((job) => jobs[job].includes(suite));
+      const recipe = JSON.parse(readFileSync(resolve(repo, "package.json"), "utf8")).scripts[
+        `test:${suite}`
+      ];
+      if (!job || !recipe) throw new Error(`Unknown suite: ${suite}`);
+      scope = { job, step: suite };
+      expectedRuns = recipe.match(/\bnode --test\b/g)?.length;
+      if (!expectedRuns) throw new Error(`No node:test command in test:${suite}`);
+    }
+    const verdict = verifySkips(log, scope, expectedRuns);
+    if (Number(status) !== 0) {
+      verdict.ok = false;
+      verdict.unexpected.push(`suite command exited ${status}`);
+    }
     console.log(JSON.stringify(verdict));
+    if (suite && process.env.GITHUB_STEP_SUMMARY) {
+      const counts = Object.entries(verdict.totals)
+        .map(([key, value]) => `${key} ${value ?? "unknown"}`)
+        .join(", ");
+      const coverage = verdict.ok
+        ? verdict.namedSkips.length
+          ? "declared real-model exclusions"
+          : "complete"
+        : "incomplete";
+      const wpe = /(?:# (?:SKIP )?|WebKit leg skipped: )Linux WPE WebKit/.test(log)
+        ? " Linux WPE WebKit coverage was interrupted."
+        : "";
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        `- **test:${suite}** — ${coverage} (command exit ${status}). ${counts}.${wpe}\n`,
+      );
+    }
     if (!verdict.ok) process.exitCode = 1;
     return;
   }
@@ -493,11 +551,9 @@ async function main() {
     }
     await sleep(200);
     const skipNames = skippedTestNames(suiteLog);
-    const unexpected = unexpectedSkips(skipNames, {
-      job,
-      step,
-      realModels: Boolean(opts.realModels),
-    });
+    const unexpected = requireTests
+      ? verifySkips(suiteLog, { job, step, realModels: Boolean(opts.realModels) }).unexpected
+      : [];
     // A strict run that reports zero skips still proves nothing unless each
     // declared case executed and passed under its own name.
     if (opts.realModels && job === REAL_MODEL_EXCLUSION.job && step === REAL_MODEL_EXCLUSION.step) {
@@ -505,12 +561,6 @@ async function main() {
       for (const name of REAL_MODEL_EXCLUSION.cases)
         if (!passed.has(name)) unexpected.push(`declared real-model case did not pass: ${name}`);
     }
-    // Named skips and the summary's skipped count must reconcile exactly, in
-    // both directions — the same rule verifySkips applies to saved logs.
-    const unaccounted = (totals.skipped ?? 0) - skipNames.length;
-    if (unaccounted > 0) unexpected.push(`${unaccounted} skipped test(s) left unnamed in the log`);
-    else if (unaccounted < 0)
-      unexpected.push(`${-unaccounted} named skip(s) have no matching summary count`);
     const tolerated = unexpected.length ? 0 : skipNames.length;
     const failed =
       checkFailed(code, totals, requireTests, timedOut, tolerated) || unexpected.length > 0;
@@ -561,6 +611,9 @@ async function main() {
   for (const job of selected) {
     if (job !== "docker") {
       const name = `${id}-${job}`;
+      // Legacy --ref checkouts select graphics files through the Chrome wrapper.
+      const scopedGraphics =
+        job === "dev-server" && existsSync(resolve(source, "scripts/graphics-chrome.mjs"));
       let containerExists = dockerSync(["inspect", name], { stdio: "ignore" }).status === 0;
       if (containerExists) {
         const workdir = dockerCapture(["inspect", "-f", "{{.Config.WorkingDir}}", name]).trim();
@@ -675,7 +728,7 @@ async function main() {
           if (step === "ingest:audit" && ingestOverlay) {
             suite = `cp scripts/browser-ingest-low.mjs /tmp/l20-original-ingest.mjs; cp /tmp/l20-bounded-ingest.mjs scripts/browser-ingest-low.mjs; trap 'cp /tmp/l20-original-ingest.mjs scripts/browser-ingest-low.mjs; kill $server 2>/dev/null || true; wait $server 2>/dev/null || true' EXIT; npm run test:ingest:audit`;
           }
-          if (dev && step === "ui") {
+          if (dev && !scopedGraphics && step === "ui") {
             const files = uiFiles(
               JSON.parse(readFileSync(resolve(source, "package.json"), "utf8")).scripts["test:ui"],
             );
@@ -695,15 +748,22 @@ async function main() {
         }
         if (job === "dev-server" && step === "install")
           script += "; node /tmp/setup-linux-browser.mjs";
+        const realModelStep = opts.realModels && step === REAL_MODEL_EXCLUSION.step;
         try {
           await run(job, step, "docker", [
             "exec",
             ...(step === "install" || step === "tools"
               ? []
               : ["--user", "pwuser", "-e", "HOME=/home/pwuser"]),
+            // Preserve the opt-in real-model lane and legacy --ref wrapper; ordinary
+            // suites use stock Chromium except for explicit launchGraphicsChrome calls.
+            ...(scopedGraphics && !realModelStep ? ["-e", "CUTOUT_SOFTWARE_WEBGPU=0"] : []),
+            ...(scopedGraphics && ["ui", "editor"].includes(step)
+              ? ["-e", "CUTOUT_GRAPHICS_BACKEND=swiftshader"]
+              : []),
             // The strict lane's opt-in environment crosses the container
             // boundary only here, only for the suite that honours it.
-            ...(opts.realModels && step === REAL_MODEL_EXCLUSION.step
+            ...(realModelStep
               ? ["-e", "RUN_REAL_MODELS=1", "-e", `MODEL_CACHE_PROFILE=${REAL_MODEL_PROFILE}`]
               : []),
             name,

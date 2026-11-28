@@ -833,6 +833,7 @@ input.addEventListener("change", async () => {
       resultBlob: new Blob(parts, { type: "image/png" }),
       provider: (active && behaviour.provider) || config.provider,
       method: (active && behaviour.method) || "model",
+      model: active ? behaviour.model : undefined,
       width: bitmap.width,
       height: bitmap.height,
       durationMs: 5,
@@ -1117,14 +1118,20 @@ async function runLane(
 
 test("a lane against two stand-in apps completes and records every run (end to end)", async (t) => {
   const corpus = await fakeCorpus(t);
-  const files = { [corpus.fileOf("art-c")]: { method: "illustration", provider: "fallback" } };
+  const files = {
+    [corpus.fileOf("photo-a")]: { model: "isnet" },
+    [corpus.fileOf("art-c")]: { method: "illustration", provider: "fallback" },
+  };
   const baseline = await fakeApp(t, "baseline", { files });
   const candidate = await fakeApp(t, "candidate", { files });
   const lane = await runLane(t, { baseline, candidate, corpus, pairs: 2, warmups: 1 });
   assert.equal(lane.code, 0, lane.stderr);
   assert.equal(lane.manifest.status, "completed");
+  assert.ok(lane.manifest.browser.initialJsHeapBytes > 0);
   assert.equal(lane.rows.length, 2 * 2 * 3);
   for (const row of lane.rows) {
+    assert.ok(row.resources.jsHeapBytes > 0);
+    assert.equal(row.model, row.fixtureId === "photo-a" ? "isnet" : null);
     assert.equal(row.requestedProvider, "wasm");
     assert.equal(row.actualProvider, row.fixtureId === "art-c" ? "fallback" : "wasm");
     assert.equal(

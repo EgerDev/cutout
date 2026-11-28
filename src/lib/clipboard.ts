@@ -1,5 +1,5 @@
 import { readClient } from "./device.ts";
-import { encodeCanvas, readPixels } from "./editor/canvas.ts";
+import { encodeCanvas, readAndCloseBitmap } from "./editor/canvas.ts";
 import { canShareFiles, shareBlob } from "./sharing.ts";
 
 export function clipboardImagesSupported() {
@@ -77,8 +77,7 @@ async function straightenClipboardPng(blob: Blob): Promise<File> {
   if (typeof createImageBitmap === "function" && typeof document !== "undefined") {
     try {
       const bitmap = await createImageBitmap(png);
-      const read = readPixels(bitmap, bitmap.width, bitmap.height);
-      bitmap.close();
+      const read = readAndCloseBitmap(bitmap);
       if (read) {
         (await import("./defringe.ts")).zeroRgbIfTransparent(read.image.data);
         read.context.putImageData(read.image, 0, 0);

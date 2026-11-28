@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
+// Swin2SR is withdrawn (model-notices.ts) and the real gate refuses every load; this
+// lifecycle check runs enhance.ts against a test-only model-notices.ts whose gate is open.
+const OPEN_NOTICES =
+  "data:text/javascript," +
+  encodeURIComponent(
+    `export * from ${JSON.stringify(new URL("./model-notices.ts", import.meta.url).href)};` +
+      "export const offersModel = () => true;",
+  );
+
 test("silent enhance loads and tiles terminate, evict the worker and allow a fresh retry", async (t) => {
   const originals = new Map<string, PropertyDescriptor | undefined>();
   const install = (key: string, value: unknown) => {
@@ -45,6 +54,8 @@ test("silent enhance loads and tiles terminate, evict the worker and allow a fre
   install("createImageBitmap", async () => ({ width: 16, height: 16, close() {} }));
   const hook = registerHooks({
     resolve(specifier, context, next) {
+      if (context.parentURL?.endsWith("/enhance.ts") && specifier === "./model-notices.ts")
+        return { shortCircuit: true, url: OPEN_NOTICES };
       if (context.parentURL?.endsWith("/enhance.ts") && specifier === "./transformers.ts")
         return {
           shortCircuit: true,

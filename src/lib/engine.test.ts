@@ -545,6 +545,13 @@ test("S5 G1: the engine never imports bg0 and needs nothing from it", async () =
   assert.equal((globalThis as { __bg0Imported?: boolean }).__bg0Imported, false);
 });
 
+test("empty-cut recovery reads at most 96 pixels on each axis", async (t) => {
+  const env = await boot();
+  const reads = t.mock.method(FakeContext.prototype, "getImageData");
+  await cut(env, { mode: "quick", file: sourceImage(157, 73) });
+  assert.ok(reads.mock.calls.some(({ arguments: args }) => args[2] === 96 && args[3] === 73));
+});
+
 test("one 96x96 probe per job, closed after reading; a JPEG never takes the alpha passthrough", async () => {
   // A subject on a transparent field: as a PNG it is returned as-is; a JPEG has no alpha to trust.
   const width = 120,

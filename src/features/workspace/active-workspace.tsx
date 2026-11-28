@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useWorkspace, type QueueItem } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
 import { passthrough } from "@/lib/editor/export";
+import { ENHANCE_OFFERED } from "@/lib/model-notices";
 import { BatchManager } from "./batch-manager";
 import { BatchStrip } from "./batch-strip";
 import { BrushEditor } from "./brush-editor";
@@ -351,14 +352,17 @@ function EditorActions({ mobile }: { mobile: boolean }) {
           onClick={() => setEditor(editor === "subject" ? null : "subject")}
           hint="Keep or remove pieces, re-cut an area"
         />
-        <EditTool
-          icon={Sparkles}
-          label="Enhance"
-          disabled={!done}
-          active={editor === "enhance"}
-          onClick={() => setEditor(editor === "enhance" ? null : "enhance")}
-          hint="Make a small image bigger and sharper"
-        />
+        {/* Withdrawn while its Swin2SR models have no confirmed licence (model-notices.ts). */}
+        {ENHANCE_OFFERED ? (
+          <EditTool
+            icon={Sparkles}
+            label="Enhance"
+            disabled={!done}
+            active={editor === "enhance"}
+            onClick={() => setEditor(editor === "enhance" ? null : "enhance")}
+            hint="Make a small image bigger and sharper"
+          />
+        ) : null}
         <EditTool
           icon={Layers}
           label="Batch"
@@ -370,7 +374,9 @@ function EditorActions({ mobile }: { mobile: boolean }) {
         />
       </div>
       <BrushEditor open={editor === "brush"} onOpenChange={toggle("brush")} />
-      <EnhanceEditor open={editor === "enhance"} onOpenChange={toggle("enhance")} />
+      {ENHANCE_OFFERED ? (
+        <EnhanceEditor open={editor === "enhance"} onOpenChange={toggle("enhance")} />
+      ) : null}
       <SubjectEditor open={editor === "subject"} onOpenChange={toggle("subject")} />
       <BatchManager open={editor === "batch"} onOpenChange={toggle("batch")} />
     </>

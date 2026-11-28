@@ -30,12 +30,12 @@ const fixture = `
   process.on("exit", () => console.log("CALLS " + JSON.stringify(calls)));
 `;
 
-function run(options) {
+function run(options, source = fixture) {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(
     process.execPath,
-    ["--test-reporter=tap", "--input-type=module", "-e", fixture, JSON.stringify(options)],
+    ["--test-reporter=tap", "--input-type=module", "-e", source, JSON.stringify(options)],
     {
       env,
       encoding: "utf8",
@@ -50,10 +50,31 @@ function run(options) {
 test("a Linux WebKit decoder closure skips only that leg and still asserts every Chrome size", () => {
   const result = run({ target: "WebKit", fault: "close" });
   assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /WebKit decoder.*SKIP Linux WPE WebKit crashed/);
+  assert.match(result.output, /WebKit decoder.*SKIP Linux WPE WebKit target closed/);
   assert.deepEqual(result.calls.Chrome, [1, 17, 129]);
   assert.deepEqual(result.calls.WebKit, [1]);
   assert.deepEqual(result.calls.closed, ["WebKit", "Chrome"]);
+});
+
+test("a closed mixed-browser leg is a named skip and a later sibling assertion still fails", () => {
+  const chrome = new URL("./chrome.mjs", import.meta.url).href;
+  const source = `
+    import test from "node:test";
+    import assert from "node:assert/strict";
+    import { skipClosedWebkitLeg } from ${JSON.stringify(chrome)};
+    Object.defineProperty(process, "platform", { value: "linux" });
+    test("mixed export", async t => {
+      await skipClosedWebkitLeg(t, "WebKit", new Error("page.goto: Target page, context or browser has been closed"));
+      assert.fail("later Chrome assertion");
+    });
+    process.on("exit", () => console.log("CALLS {}"));
+  `;
+  const result = run({}, source);
+  assert.notEqual(result.status, 0);
+  assert.match(result.output, /mixed export \/ WebKit # SKIP Linux WPE WebKit target closed/);
+  assert.match(result.output, /later Chrome assertion/);
+  assert.match(result.output, /# skipped 1/);
+  assert.match(result.output, /# fail 1/);
 });
 
 for (const target of ["Chrome", "WebKit"]) {

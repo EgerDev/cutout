@@ -92,6 +92,18 @@ test("model-notices.ts lists only models and revisions the code actually uses", 
   }
 });
 
+test("withdrawn models stay in the notices, after the heading that says nothing fetches them", () => {
+  const notices = renderNotices();
+  const heading = notices.indexOf("Withdrawn models: not downloaded, prepared or run");
+  assert.ok(heading > 0, "withdrawn heading");
+  for (const model of MODEL_NOTICES) {
+    const at = notices.indexOf(`\n${model.id}\n  Revision: ${model.revision}\n`);
+    assert.ok(at > 0, model.id);
+    assert.equal(at > heading, Boolean(model.withdrawn), model.id);
+    if (model.withdrawn) assert.ok(notices.includes(`  Status: ${model.withdrawn}\n`), model.id);
+  }
+});
+
 test("every vendored package is listed with its licence text", () => {
   const notices = renderNotices();
   const vendored = vendoredPackages();

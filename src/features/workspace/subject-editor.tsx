@@ -430,65 +430,71 @@ export function SubjectEditor({
       description="Click the pieces you don’t want, or fix an area the cutout got wrong. Nothing changes until you apply."
       wide
     >
-      <div className="editor-actions">
-        <div role="group" aria-label="Tool" className="editor-tools">
-          <Button aria-pressed={tool === "pick"} onClick={() => chooseTool("pick")}>
-            Pick pieces
-          </Button>
-          <Button aria-pressed={tool === "fix"} onClick={() => chooseTool("fix")}>
-            Fix area
-          </Button>
-        </div>
-        <Button disabled={locked || count < 2} onClick={onlyLargest}>
-          Keep largest
-        </Button>
-        <span className="editor-spacer" />
-        <Button
-          size="icon"
-          aria-label="Undo"
-          title="Undo (Ctrl+Z)"
-          disabled={!history.past.length || Boolean(busy)}
-          onClick={undo}
-        >
-          <Undo2 className="size-4" />
-        </Button>
-        <Button
-          size="icon"
-          aria-label="Redo"
-          title="Redo (Ctrl+Shift+Z)"
-          disabled={!history.future.length || Boolean(busy)}
-          onClick={redo}
-        >
-          <Redo2 className="size-4" />
-        </Button>
-        <Button
-          aria-pressed={original}
-          onClick={() => setOriginal((value) => !value)}
-          aria-label="Show original"
-        >
-          <span className="label-full">Show original</span>
-          <span className="label-short">Original</span>
-        </Button>
-        <Button popoverTarget="subject-guide">Guide</Button>
-      </div>
-      <EditorGuide id="subject-guide" title="How Choose subject works" items={SUBJECT_GUIDE} />
-      <div className="editor-meta">
-        {decodeError ? (
-          <div className="editor-actions">
-            <p role="alert" className="text-xs text-muted">
-              Could not prepare the subject preview. {decodeError}
-            </p>
-            <Button size="sm" onClick={() => setDecodeRetry((value) => value + 1)}>
-              Retry subject preview
+      {/* The tool column, as in the brush: display: contents unless beside the canvas. */}
+      <div className="editor-side">
+        <div className="editor-actions">
+          <div role="group" aria-label="Tool" className="editor-tools">
+            <Button aria-pressed={tool === "pick"} onClick={() => chooseTool("pick")}>
+              Pick pieces
+            </Button>
+            <Button aria-pressed={tool === "fix"} onClick={() => chooseTool("fix")}>
+              Fix area
             </Button>
           </div>
-        ) : null}
-        <p role="status" className="text-xs text-muted">
-          {note ||
-            (tool === "pick"
-              ? "Click a piece to remove it; red, faded pieces are removed, click one to bring it back. Drag across specks to do several at once."
-              : "Drag a box around a part the cutout got wrong. That area is cut again at full detail.")}
-        </p>
+          <Button disabled={locked || count < 2} onClick={onlyLargest}>
+            Keep largest
+          </Button>
+          <span className="editor-spacer" />
+          {/* One unit, so a wrapping tool row never splits Undo from Redo. */}
+          <span className="editor-history">
+            <Button
+              size="icon"
+              aria-label="Undo"
+              title="Undo (Ctrl+Z)"
+              disabled={!history.past.length || Boolean(busy)}
+              onClick={undo}
+            >
+              <Undo2 className="size-4" />
+            </Button>
+            <Button
+              size="icon"
+              aria-label="Redo"
+              title="Redo (Ctrl+Shift+Z)"
+              disabled={!history.future.length || Boolean(busy)}
+              onClick={redo}
+            >
+              <Redo2 className="size-4" />
+            </Button>
+          </span>
+          <Button
+            aria-pressed={original}
+            onClick={() => setOriginal((value) => !value)}
+            aria-label="Show original"
+          >
+            <span className="label-full">Show original</span>
+            <span className="label-short">Original</span>
+          </Button>
+          <Button popoverTarget="subject-guide">Guide</Button>
+        </div>
+        <EditorGuide id="subject-guide" title="How Choose subject works" items={SUBJECT_GUIDE} />
+        <div className="editor-meta">
+          {decodeError ? (
+            <div className="editor-actions">
+              <p role="alert" className="text-xs text-muted">
+                Could not prepare the subject preview. {decodeError}
+              </p>
+              <Button size="sm" onClick={() => setDecodeRetry((value) => value + 1)}>
+                Retry subject preview
+              </Button>
+            </div>
+          ) : null}
+          <p role="status" className="text-xs text-muted">
+            {note ||
+              (tool === "pick"
+                ? "Click a piece to remove it; red, faded pieces are removed, click one to bring it back. Drag across specks to do several at once."
+                : "Drag a box around a part the cutout got wrong. That area is cut again at full detail.")}
+          </p>
+        </div>
       </div>
       <div className="canvas-stage">
         <div

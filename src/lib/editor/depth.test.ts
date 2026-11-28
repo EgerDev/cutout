@@ -322,6 +322,41 @@ test("prepareDepth timeout then a healthy retry starts a new load", async () => 
   assert.ok(gate.loads >= 2);
 });
 
+test("a corrupt cached depth file is evicted before a single retry on the same provider", async (t) => {
+  const restore = stubGpu(["shader-f16"]);
+  t.after(restore);
+  const { prepareDepth } = await loadDepth();
+  const gate = installDepthTf();
+  const deleted: string[] = [];
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, "caches", prior);
+    else Reflect.deleteProperty(globalThis, "caches");
+  });
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    value: {
+      open: async () => ({
+        delete: async (key: string) => {
+          deleted.push(key);
+          gate.failGpu = undefined;
+          return true;
+        },
+      }),
+    },
+  });
+  gate.failGpu = Object.assign(new Error("corrupt model"), {
+    code: "removal-model-integrity",
+    file: "config.json",
+  });
+  await prepareDepth();
+  assert.equal(gate.loads, 2);
+  assert.deepEqual(gate.attempts[0], gate.attempts[1]);
+  assert.deepEqual(deleted, [
+    "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/config.json",
+  ]);
+});
+
 test("a GPU without shader-f16 skips fp16 and loads fp32", async () => {
   const restore = stubGpu([]);
   try {

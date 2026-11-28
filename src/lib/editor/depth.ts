@@ -1,9 +1,12 @@
 import { hasFp16Adapter, navigatorGpu, requestCompatibleAdapter } from "../gpu-compat.ts";
+import {
+  isRemovalModelIntegrityError,
+  RemovalModelIntegrityError,
+} from "../removal-model-integrity.ts";
+import { evictPinnedModelFile } from "../removal-model-specs.ts";
 import { idleModel } from "../idle-model.ts";
 
-export const DEPTH_MODEL = "onnx-community/depth-anything-v2-small";
-/** Pinned: an upstream change must not alter or break every visitor's depth blur. */
-export const DEPTH_REVISION = "4472b7362082ad9968fee890ca0f1e5aca36b93d";
+import { DEPTH_MODEL, DEPTH_REVISION } from "../depth-model-spec.ts";
 
 const WORKER_LOAD_MS = 120_000;
 const WORKER_INFER_MS = 120_000;
@@ -37,7 +40,7 @@ type WorkerRequest =
 type WorkerReply =
   | { type: "progress"; fraction: number }
   | { type: "loaded"; device: "webgpu" | "wasm" }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; integrityFile?: string }
   | { type: "map"; id: number; bytes: ArrayBuffer; width: number; height: number };
 
 function depthWorkerSupported() {
@@ -86,11 +89,22 @@ export async function loadDepthPipeline(
       if (event.status === "progress" && typeof event.progress === "number")
         onProgress?.(event.progress / 100);
     };
-    const run = (await tf.pipeline("depth-estimation", DEPTH_MODEL, {
-      ...attempt,
-      revision: DEPTH_REVISION,
-      progress_callback,
-    })) as unknown as DepthPipeline;
+    const load = () =>
+      tf.pipeline("depth-estimation", DEPTH_MODEL, {
+        ...attempt,
+        revision: DEPTH_REVISION,
+        progress_callback,
+      }) as unknown as Promise<DepthPipeline>;
+    let run: DepthPipeline;
+    try {
+      run = await load();
+    } catch (error) {
+      if (!isRemovalModelIntegrityError(error)) throw error;
+      // A cache populated before depth had byte pins can contain a bad config or model.
+      if (!(await evictPinnedModelFile(DEPTH_MODEL, DEPTH_REVISION, error.file, tf.env)))
+        throw error;
+      run = await load();
+    }
     return { run, device: attempt.device };
   })();
   // A never-settling InferenceSession.create leaves wasmInitPromise pending in this
@@ -171,9 +185,11 @@ function loadDepthWorker(
       waiting.clear();
       worker.terminate();
     };
-    const fail = (message: string) => {
+    const fail = (message: string, integrityFile?: string) => {
       if (closed) return;
-      const error = new Error(message);
+      const error = integrityFile
+        ? new RemovalModelIntegrityError(integrityFile)
+        : new Error(message);
       if (!loaded) reject(error);
       for (const entry of waiting.values()) {
         clearTimeout(entry.timer);
@@ -190,7 +206,7 @@ function loadDepthWorker(
       if (closed) return;
       const data = event.data;
       if (data.type === "progress") onProgress?.(data.fraction);
-      else if (data.type === "error") fail(data.message);
+      else if (data.type === "error") fail(data.message, data.integrityFile);
       else if (data.type === "loaded") {
         loaded = true;
         if (loading !== undefined) clearTimeout(loading);
@@ -257,6 +273,7 @@ async function loadSession(onProgress?: (fraction: number) => void): Promise<Dep
         return await loadDepthWorker(onProgress, attempt);
       return sessionFromPipeline(await loadDepthPipeline(onProgress, attempt));
     } catch (error) {
+      if (isRemovalModelIntegrityError(error)) throw error;
       lastError = error;
       if (looksLikeOrtInitPoison(error)) realmPoisoned = true;
     }

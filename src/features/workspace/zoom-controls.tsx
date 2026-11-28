@@ -23,7 +23,7 @@ export function ZoomControls({
       <button
         type="button"
         className="zoom-value"
-        aria-label="Fit to view"
+        aria-label={`${zoom}%, fit to view`}
         title="Fit (0)"
         onClick={fit}
       >

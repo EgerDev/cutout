@@ -410,7 +410,7 @@ export function BatchManager({
         <label className="edit-label" style={{ flex: "1 1 12rem", margin: 0 }}>
           Preset for selected
           <select
-            aria-label="Batch preset"
+            aria-label="Preset for selected"
             value={preset}
             onChange={(e) => setPreset(e.target.value as Preset)}
           >

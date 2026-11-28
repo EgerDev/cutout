@@ -495,6 +495,37 @@ test("snapshot retains queued source dimensions above 20000 without changing pix
   assert.equal(snapshot.items[0]?.source, state.items[0]?.source);
 });
 
+test("an enhanced image saves and restores as plain pixels, with no model reference", () => {
+  // Saved workspaces record no enhancement or model, so withdrawing Swin2SR
+  // (model-notices.ts) cannot strand a session that holds an image enhanced earlier.
+  const state = workspaceWithBackground(new Blob());
+  const source = new File(["upscaled"], "photo-enhanced-x2.png", { type: "image/png" });
+  const result = new Blob(["cutout"], { type: "image/png" });
+  state.items = [
+    {
+      ...state.items[0]!,
+      source,
+      resultBlob: result,
+      width: 20,
+      height: 20,
+      enhanced: { scale: 2, model: "Xenova/swin2SR-lightweight-x2-64", device: "wasm" },
+    },
+  ];
+  const restored = sessionSchema.parse(snapshotSession(state));
+  const [item] = restored.items;
+  assert.deepEqual(Object.keys(item!).sort(), [
+    "height",
+    "name",
+    "result",
+    "settings",
+    "source",
+    "width",
+  ]);
+  assert.equal(item!.source, source);
+  assert.equal(item!.result, result);
+  assert.deepEqual([item!.width, item!.height], [20, 20]);
+});
+
 test("invalid editor state has a plain save failure rather than validator JSON", () => {
   const state = workspaceWithBackground(new Blob());
   state.settings = {

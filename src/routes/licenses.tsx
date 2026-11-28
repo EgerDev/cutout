@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { DocPage, DocSection } from "@/features/site/doc-page";
 import { docHead } from "@/features/site/doc-head";
-import { MODEL_NOTICES, modelUrl } from "@/lib/model-notices";
+import { MODEL_NOTICES, modelUrl, type ModelNotice } from "@/lib/model-notices";
 import license from "../../LICENSE?raw";
 import notice from "../../NOTICE?raw";
 import { Scale, FileText, Download, Box } from "lucide-react";
@@ -99,36 +99,17 @@ function Licenses() {
           Face at the revision shown the first time a feature needs it, then keeps it in its cache.
           The licence column is what the publisher of each repository declares.
         </p>
-        <div className="overflow-x-auto my-3">
-          <table className="w-full text-left text-xs border border-fg/8">
-            <thead className="bg-fg/[0.04] text-fg font-semibold border-b border-fg/8">
-              <tr>
-                <th className="py-2.5 px-3">Model</th>
-                <th className="py-2.5 px-3">Used for</th>
-                <th className="py-2.5 px-3">Licence</th>
-                <th className="py-2.5 px-3">Converted from</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-fg/6 text-muted align-top">
-              {MODEL_NOTICES.map((model) => (
-                <tr key={model.id}>
-                  <td className="py-2 px-3">
-                    <a className="font-mono text-fg underline" href={modelUrl(model.id)}>
-                      {model.id}
-                    </a>
-                    <div className="font-mono text-[12px]">rev {model.revision.slice(0, 7)}</div>
-                  </td>
-                  <td className="py-2 px-3">{model.use}</td>
-                  <td className="py-2 px-3">{model.licence}</td>
-                  <td className="py-2 px-3">
-                    {model.upstream}
-                    {model.note ? <p className="mt-1 text-fg">{model.note}</p> : null}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ModelTable models={MODEL_NOTICES.filter((model) => !model.withdrawn)} />
+        {MODEL_NOTICES.some((model) => model.withdrawn) ? (
+          <>
+            <p>
+              <strong>Withdrawn.</strong> This version does not download, prepare or run these
+              models. They stay listed at the revision earlier versions fetched, as a record of
+              where those weights came from.
+            </p>
+            <ModelTable models={MODEL_NOTICES.filter((model) => model.withdrawn)} />
+          </>
+        ) : null}
       </DocSection>
 
       <DocSection
@@ -162,5 +143,41 @@ function Licenses() {
         </div>
       </DocSection>
     </DocPage>
+  );
+}
+
+function ModelTable({ models }: { readonly models: readonly ModelNotice[] }) {
+  return (
+    <div className="overflow-x-auto my-3">
+      <table className="w-full text-left text-xs border border-fg/8">
+        <thead className="bg-fg/[0.04] text-fg font-semibold border-b border-fg/8">
+          <tr>
+            <th className="py-2.5 px-3">Model</th>
+            <th className="py-2.5 px-3">Used for</th>
+            <th className="py-2.5 px-3">Licence</th>
+            <th className="py-2.5 px-3">Converted from</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-fg/6 text-muted align-top">
+          {models.map((model) => (
+            <tr key={model.id}>
+              <td className="py-2 px-3">
+                <a className="font-mono text-fg underline" href={modelUrl(model.id)}>
+                  {model.id}
+                </a>
+                <div className="font-mono text-[12px]">rev {model.revision.slice(0, 7)}</div>
+              </td>
+              <td className="py-2 px-3">{model.use}</td>
+              <td className="py-2 px-3">{model.licence}</td>
+              <td className="py-2 px-3">
+                {model.upstream}
+                {model.note ? <p className="mt-1 text-fg">{model.note}</p> : null}
+                {model.withdrawn ? <p className="mt-1 text-fg">{model.withdrawn}</p> : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

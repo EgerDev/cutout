@@ -3,6 +3,7 @@
  * (rejected or never-settling InferenceSession.create / wasmInitPromise)
  * can still run the remaining waterfall in a fresh realm.
  */
+import { isRemovalModelIntegrityError } from "../removal-model-integrity.ts";
 import { estimateDepth, loadDepthPipeline, type DepthAttempt } from "./depth.ts";
 
 type WorkerRequest =
@@ -23,6 +24,7 @@ addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
         pending = null;
         postMessage({
           type: "error",
+          integrityFile: isRemovalModelIntegrityError(error) ? error.file : undefined,
           message: error instanceof Error ? error.message : String(error),
         });
       },

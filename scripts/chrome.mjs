@@ -14,13 +14,22 @@ export function bypassCsp(browser) {
   return browser;
 }
 
-/**
- * Linux runs Playwright's WPE WebKit, whose renderer can crash mid-test on the full app
- * stylesheet or under codec load (a recorded environment limit, docs/release-status.md).
- * True for that crash on Linux, so a test can skip its WebKit leg; assertions still fail.
+/** A closed Linux WPE target is a coverage omission. The strict gate rejects its skip.
+ * Playwright 1.63 / Noble arm64 produced a WPE compositor SIGSEGV even with one Skia painter.
+ * Keep explicit page crashes as failures and let healthy sibling browsers finish.
  */
 export function webkitCrashed(error) {
-  return process.platform === "linux" && /has been closed/.test(error?.message ?? "");
+  return (
+    process.platform === "linux" &&
+    error?.code !== "ERR_ASSERTION" &&
+    /^(?:[\w.]+: )?Target page, context or browser has been closed(?:$|\n)/.test(error?.message)
+  );
+}
+
+/** Record a lost leg without skipping the parent and its other browser assertions. */
+export function skipClosedWebkitLeg(t, name, error) {
+  if (name !== "WebKit" || !webkitCrashed(error)) throw error;
+  return t.test(`${t.name} / WebKit`, { skip: "Linux WPE WebKit target closed" });
 }
 
 /** A WebKit test body (subtests included) that skips instead of failing on that crash. */
@@ -36,7 +45,7 @@ export function tolerateWebkitCrash(body) {
       return await body(t);
     } catch (error) {
       if (!webkitCrashed(error)) throw error;
-      t.skip("Linux WPE WebKit crashed (recorded environment limit)");
+      t.skip("Linux WPE WebKit target closed");
     }
   };
 }

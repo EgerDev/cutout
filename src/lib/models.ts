@@ -3,18 +3,25 @@
  * one "transformers-cache" store shared by every model), and how to fetch
  * each one ahead of time so features start without waiting.
  */
-import { MODEL_NOTICES, type ModelGroup } from "./model-notices.ts";
+import {
+  ENHANCE_WITHDRAWN_MESSAGE,
+  MODEL_NOTICES,
+  offersGroup,
+  type ModelGroup,
+} from "./model-notices.ts";
+import { CutoutError } from "./errors.ts";
 import { remainingPrepareMs, waitForIdle } from "./idle-model.ts";
 
 export type ModelId = ModelGroup;
 
 /** Matches cached URLs of every repository in one group (model-notices.ts is the source of truth). */
-const repos = (id: ModelId) =>
-  new RegExp(
-    MODEL_NOTICES.filter((m) => m.group === id)
-      .map((m) => m.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join("|"),
+const repos = (id: ModelId) => {
+  const ids = MODEL_NOTICES.filter((m) => m.group === id).map((m) =>
+    m.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
+  // An empty alternation would match every URL, and Clear would then remove every model.
+  return ids.length ? new RegExp(ids.join("|")) : /(?!)/;
+};
 
 export type ModelInfo = Readonly<{
   id: ModelId;
@@ -22,6 +29,11 @@ export type ModelInfo = Readonly<{
   use: string;
   /** Matches the cached URLs that belong to this model. */
   match: RegExp;
+  /**
+   * False for a withdrawn model (model-notices.ts): it is never downloaded or prepared, and is
+   * listed only so files an earlier version cached can still be found and cleared.
+   */
+  offered: boolean;
 }>;
 
 export const MODELS: readonly ModelInfo[] = [
@@ -31,24 +43,28 @@ export const MODELS: readonly ModelInfo[] = [
     use: "Background removal",
     // ISNet stands in for BiRefNet on low-memory devices without WebGPU (removal-provider.ts).
     match: repos("birefnet"),
+    offered: offersGroup("birefnet"),
   },
   {
     id: "swin2sr-x2",
     label: "Swin2SR ×2",
     use: "Enhance 2×",
     match: repos("swin2sr-x2"),
+    offered: offersGroup("swin2sr-x2"),
   },
   {
     id: "swin2sr-x4",
     label: "Swin2SR ×4",
     use: "Enhance 4× (small or low-quality photos)",
     match: repos("swin2sr-x4"),
+    offered: offersGroup("swin2sr-x4"),
   },
   {
     id: "depth",
     label: "Depth Anything V2 small",
     use: "Depth-aware blur",
     match: repos("depth"),
+    offered: offersGroup("depth"),
   },
 ];
 
@@ -139,6 +155,8 @@ export async function prepareModel(
     }
     case "swin2sr-x2":
     case "swin2sr-x4": {
+      // Withdrawn models are refused before their backend is even imported.
+      if (!offersGroup(id)) throw new CutoutError("unsupported", ENHANCE_WITHDRAWN_MESSAGE);
       const { prepareUpscaler } = await waitForIdle(import("./enhance.ts"), importing);
       options.signal?.throwIfAborted();
       await prepareUpscaler(id === "swin2sr-x2" ? 2 : 4, onProgress, remaining());

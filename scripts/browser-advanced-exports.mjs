@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { deflateSync } from "node:zlib";
 import { webkit } from "playwright";
-import { bypassCsp, launchChrome, webkitCrashed } from "./chrome.mjs";
+import { bypassCsp, launchChrome, skipClosedWebkitLeg, webkitCrashed } from "./chrome.mjs";
 
 const appUrl = verifiedAppUrl;
 const transparentAvifMessage = "This browser cannot preserve transparency in AVIF. Choose PNG.";
@@ -515,12 +515,39 @@ test("genuine monochrome full-range AVIF control survives mux, software decode a
   }
 });
 
+// Check the refusal with a real opaque control before taking the unsupported branch.
+async function encoderAvailable(t, page, mime) {
+  const result = await page.evaluate(async (mime) => {
+    const { codecSupported, encodeStill } = await import("/src/lib/still-encode.ts");
+    if (await codecSupported(mime === "image/heic" ? "hvc1.1.6.L93.B0" : "av01.0.04M.08"))
+      return { supported: true };
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    canvas.getContext("2d").fillRect(0, 0, 64, 64);
+    try {
+      await encodeStill(canvas, mime);
+      return {};
+    } catch (error) {
+      return { code: error.code, message: error.message, cause: error.cause?.message };
+    }
+  }, mime);
+  if (result.supported) return true;
+  const heic = mime === "image/heic";
+  assert.equal(result.code, "export", `${mime}: unsupported encoder must refuse the export`);
+  assert.equal(
+    result.message,
+    `This browser couldn’t encode ${heic ? "HEIC" : "AVIF"} at 64 × 64. Try different export dimensions or choose PNG${heic ? " or AVIF" : ""}.`,
+  );
+  assert.match(result.cause, /does not support these output dimensions|cannot encode HEIC or AVIF/);
+  t.diagnostic(`${mime}: encoder unavailable, verified export refusal: ${result.cause}`);
+  return false;
+}
+
 /** Red opaque top-left, white at alpha 128 top-right, clear bottom half; samples at their centres. */
 async function exportGrid(page, sizes, mimes) {
   return page.evaluate(
     async ({ sizes, mimes }) => {
-      const { HEIC_PROBE, codecSupported, encodeStill } = await import("/src/lib/still-encode.ts");
-      const codecs = { "image/heic": "hvc1.1.6.L93.B0", "image/avif": "av01.0.04M.08" };
+      const { HEIC_PROBE, encodeStill } = await import("/src/lib/still-encode.ts");
       const probe = new Blob([Uint8Array.from(atob(HEIC_PROBE), (c) => c.charCodeAt(0))], {
         type: "image/heic",
       });
@@ -530,7 +557,6 @@ async function exportGrid(page, sizes, mimes) {
       );
       const results = [];
       for (const mime of mimes) {
-        if (!(await codecSupported(codecs[mime]))) continue;
         for (const [width, height] of sizes) {
           const canvas = document.createElement("canvas");
           canvas.width = width;
@@ -593,8 +619,11 @@ test("WebKit HEIC keeps alpha at formerly blank sizes; transparent AVIF is safel
       [401, 301],
       [256, 64],
     ];
-    const results = await exportGrid(page, sizes, ["image/heic", "image/avif"]);
-    if (!results.length) return t.skip("WebKit here cannot encode HEIC or AVIF");
+    const mimes = [];
+    for (const mime of ["image/heic", "image/avif"])
+      if (await encoderAvailable(t, page, mime)) mimes.push(mime);
+    const results = await exportGrid(page, sizes, mimes);
+    assert.equal(results.length, sizes.length * mimes.length);
     for (const result of results) t.diagnostic(JSON.stringify(result));
     for (const result of results) {
       const label = `${result.mime} ${result.size}`;
@@ -613,7 +642,7 @@ test("WebKit HEIC keeps alpha at formerly blank sizes; transparent AVIF is safel
     }
   } catch (error) {
     if (!webkitCrashed(error)) throw error;
-    return t.skip("Linux WPE WebKit crashed (recorded environment limit)");
+    return t.skip("Linux WPE WebKit target closed");
   } finally {
     await browser.close();
   }
@@ -629,10 +658,9 @@ test("an AVIF or HEIC export that decodes wrong is refused, not reported as save
     try {
       const page = await browser.newPage();
       await page.goto(appUrl);
+      if (!(await encoderAvailable(t, page, mime))) continue;
       const result = await page.evaluate(async (mime) => {
-        const { codecSupported, encodeStill } = await import("/src/lib/still-encode.ts");
-        if (!(await codecSupported(mime === "image/heic" ? "hvc1.1.6.L93.B0" : "av01.0.04M.08")))
-          return null;
+        const { encodeStill } = await import("/src/lib/still-encode.ts");
         const canvas = document.createElement("canvas");
         canvas.width = 320;
         canvas.height = 240;
@@ -655,12 +683,10 @@ test("an AVIF or HEIC export that decodes wrong is refused, not reported as save
           window.createImageBitmap = decode;
         }
       }, mime);
-      t.diagnostic(`${name} ${mime}: ${JSON.stringify(result ?? "cannot encode here")}`);
-      if (result) outcomes.push({ label: `${name} ${mime}`, ...result });
+      t.diagnostic(`${name} ${mime}: ${JSON.stringify(result)}`);
+      outcomes.push({ label: `${name} ${mime}`, ...result });
     } catch (error) {
-      if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      await skipClosedWebkitLeg(t, name, error);
     } finally {
       await browser.close();
     }
@@ -672,19 +698,18 @@ test("an AVIF or HEIC export that decodes wrong is refused, not reported as save
   }
 });
 
-test("a HEIC export that fails to decode is refused where HEIC decodes, and saved where it never does (S3-C-PLATFORM-01)", async (t) => {
-  const outcomes = [];
-  for (const [name, launch] of [
-    ["WebKit", async () => bypassCsp(await webkit.launch())],
-    ["Chrome", () => launchChrome()],
-  ]) {
+for (const [name, launch] of [
+  ["WebKit", async () => bypassCsp(await webkit.launch())],
+  ["Chrome", () => launchChrome()],
+])
+  test(`${name} HEIC export verifies the encoder refusal or the decoded file (S3-C-PLATFORM-01)`, async (t) => {
     const browser = await launch();
     try {
       const page = await browser.newPage();
       await page.goto(appUrl);
+      if (!(await encoderAvailable(t, page, "image/heic"))) return;
       const result = await page.evaluate(async () => {
-        const { codecSupported, encodeStill } = await import("/src/lib/still-encode.ts");
-        if (!(await codecSupported("hvc1.1.6.L93.B0"))) return null;
+        const { encodeStill } = await import("/src/lib/still-encode.ts");
         const canvas = document.createElement("canvas");
         canvas.width = 130;
         canvas.height = 66;
@@ -730,31 +755,20 @@ test("a HEIC export that fails to decode is refused where HEIC decodes, and save
         }
         return { healthy, decodes, rejected, corrupt };
       });
-      t.diagnostic(`${name}: ${JSON.stringify(result ?? "cannot encode HEIC here")}`);
-      if (result) outcomes.push({ name, ...result });
+      t.diagnostic(JSON.stringify(result));
+      assert.match(result.healthy, /^saved/);
+      if (result.decodes) assert.match(result.rejected, /broken HEIC/);
+      else assert.match(result.rejected, /^saved/);
+      assert.match(result.corrupt, /broken HEIC/);
+      if (process.platform === "darwin" && name === "WebKit")
+        assert.equal(result.decodes, true, "WebKit on macOS decodes HEIC");
     } catch (error) {
       if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      t.skip("Linux WPE WebKit target closed");
     } finally {
       await browser.close();
     }
-  }
-  if (!outcomes.length) return t.skip("no browser here encodes HEIC");
-  for (const { name, healthy, decodes, rejected, corrupt } of outcomes) {
-    assert.match(healthy, /^saved/, `${name} exports HEIC normally`);
-    if (decodes) {
-      assert.match(rejected, /broken HEIC/, `${name} refuses an export its decoder rejects`);
-    } else {
-      // No HEIC decoder (Chrome, Firefox): a failed decode says nothing about the file.
-      assert.match(rejected, /^saved/, `${name} saves HEIC it cannot check`);
-    }
-    assert.match(corrupt, /broken HEIC/, `${name} refuses corrupt bytes even without native HEIC`);
-  }
-  const webkitResult = outcomes.find((outcome) => outcome.name === "WebKit");
-  if (process.platform === "darwin" && webkitResult)
-    assert.equal(webkitResult.decodes, true, "WebKit on macOS decodes HEIC");
-});
+  });
 
 test("HEIC and opaque AVIF pass tiny/odd checks; nonconforming AVIF alpha is refused (S3-C-PLATFORM-01)", async (t) => {
   for (const [name, launch] of [
@@ -835,9 +849,7 @@ test("HEIC and opaque AVIF pass tiny/odd checks; nonconforming AVIF alpha is ref
         } else assert.equal(result.ok, true, `${name} ${result.label}`);
       }
     } catch (error) {
-      if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      await skipClosedWebkitLeg(t, name, error);
     } finally {
       await browser.close();
     }
@@ -908,9 +920,7 @@ test("textured HEIC cutouts export at all search qualities; nonconforming AVIF i
         else assert.equal(result.ok, true, `${name} ${result.label}`);
       }
     } catch (error) {
-      if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      await skipClosedWebkitLeg(t, name, error);
     } finally {
       await browser.close();
     }

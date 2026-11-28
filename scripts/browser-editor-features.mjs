@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
+import { hasGraphicsAdapter, launchGraphicsChrome } from "./graphics-chrome.mjs";
 import { launchChrome } from "./chrome.mjs";
 import { appCandidates, e2eUrl } from "./app-url.mjs";
 import { requireCutout } from "./require-server.mjs";
@@ -8,8 +9,10 @@ import { unzipSync } from "fflate";
 let browser, page;
 const url = await requireCutout(appCandidates("http://127.0.0.1:8080/"));
 const moduleBase = (process.env.MODULE_URL ?? url).replace(/\/$/, "");
-beforeEach(async () => {
-  browser = await launchChrome();
+const matteComparison =
+  "E04-04: WebGPU and CPU mattes have identical alpha and at most one RGB level of difference";
+beforeEach(async (t) => {
+  browser = await (t.name === matteComparison ? launchGraphicsChrome() : launchChrome());
   page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.on("dialog", (dialog) => void dialog.accept());
   await page.addInitScript((base) => {
@@ -1191,8 +1194,8 @@ test("E09-S-02: reduced motion keeps the ready stage visible without animation",
   assert.deepEqual(style, { animation: "none", opacity: "1", willChange: "auto" });
 });
 
-test("E04-04: WebGPU and CPU mattes have identical alpha and at most one RGB level of difference", async (t) => {
-  const available = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+test(matteComparison, async (t) => {
+  const available = await hasGraphicsAdapter(page, t);
   if (!available) return t.skip("WebGPU is unavailable on this host");
   const results = await page.evaluate(async () => {
     const { unblendSpill, buildBackdropGrid } = await import("/src/lib/defringe.ts");

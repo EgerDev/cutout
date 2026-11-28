@@ -1,4 +1,4 @@
-import { canvas2d, encodeCanvas, readPixels } from "./editor/canvas.ts";
+import { canvas2d, encodeCanvas, readAndCloseBitmap } from "./editor/canvas.ts";
 import {
   colorToAlpha,
   dist2 as dist2rgb,
@@ -10,6 +10,7 @@ import {
 } from "./graphics.ts";
 import { unblendMatteGpu } from "./gpu-matte.ts";
 import { boxFilter2D, fastGuidedFilterRgba } from "./guided-filter.ts";
+import { slideExtreme } from "./morphology.ts";
 
 type EdgeRect = { x: number; y: number; width: number; height: number };
 
@@ -62,8 +63,7 @@ export async function applyEdgeDetailed(
   if (!feather && !choke) return passthrough();
   const bitmap = await createImageBitmap(blob);
   const { width, height } = bitmap;
-  const read = readPixels(bitmap, width, height);
-  bitmap.close();
+  const read = readAndCloseBitmap(bitmap);
   if (!read) return passthrough();
   const { image } = read;
   // Pixels are in `image` now; free the readback canvas before the choke/blur buffers exist.
@@ -132,36 +132,12 @@ function shiftAlpha(data: Uint8ClampedArray, width: number, height: number, amou
   const grow = amount > 0;
   const src = new Uint8Array(width * height);
   for (let p = 0, i = 3; p < src.length; p += 1, i += 4) src[p] = data[i]!;
-  const tmp = new Uint8Array(width * height);
-  for (let y = 0; y < height; y += 1) {
-    const row = y * width;
-    for (let x = 0; x < width; x += 1) {
-      const x0 = x - radius < 0 ? 0 : x - radius;
-      const x1 = x + radius >= width ? width - 1 : x + radius;
-      let extreme = grow ? 0 : 255;
-      for (let nx = x0; nx <= x1; nx += 1) {
-        const a = src[row + nx]!;
-        extreme = grow ? (a > extreme ? a : extreme) : a < extreme ? a : extreme;
-      }
-      tmp[row + x] = extreme;
-    }
-  }
-  for (let y = 0; y < height; y += 1) {
-    const y0 = y - radius < 0 ? 0 : y - radius;
-    const y1 = y + radius >= height ? height - 1 : y + radius;
-    for (let x = 0; x < width; x += 1) {
-      let extreme = grow ? 0 : 255;
-      for (let ny = y0; ny <= y1; ny += 1) {
-        const a = tmp[ny * width + x]!;
-        extreme = grow ? (a > extreme ? a : extreme) : a < extreme ? a : extreme;
-      }
-      const p = y * width + x;
-      const i = p * 4;
-      data[i + 3] = extreme;
-      if (grow && src[p]! === 0 && extreme > 0) {
-        fillRgbFromOpaque(data, src, width, height, x, y, radius + 2);
-      }
-    }
+  const shifted = slideExtreme(src, width, height, radius, grow);
+  for (let p = 0, i = 3; p < src.length; p += 1, i += 4) {
+    const extreme = shifted[p]!;
+    data[i] = extreme;
+    if (grow && src[p]! === 0 && extreme > 0)
+      fillRgbFromOpaque(data, src, width, height, p % width, Math.floor(p / width), radius + 2);
   }
 }
 
@@ -225,7 +201,13 @@ export function capToSourceAlpha(dst: Uint8ClampedArray, src: Uint8ClampedArray)
 }
 
 export function zeroRgbIfTransparent(data: Uint8ClampedArray) {
-  for (let i = 0; i < data.length; i += 4) if (!data[i + 3]) data.fill(0, i, i + 3);
+  // Three stores, not fill(): a call per pixel made this the slowest pass of an edge edit.
+  for (let i = 0; i < data.length; i += 4)
+    if (!data[i + 3]) {
+      data[i] = 0;
+      data[i + 1] = 0;
+      data[i + 2] = 0;
+    }
 }
 
 /**

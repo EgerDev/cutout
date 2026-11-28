@@ -66,6 +66,18 @@ async function main(t) {
   console.log("\n--- Test 2: Main App Idle View & Format Claims ---");
   await page.goto(e2eUrl(appUrl), { waitUntil: "networkidle" });
 
+  if (!(await page.locator('script[src*="/@vite/client"]').count())) {
+    const ordinary = await context.newPage();
+    await ordinary.addInitScript(() =>
+      Object.defineProperty(navigator, "webdriver", { value: false }),
+    );
+    await ordinary.goto(e2eUrl(appUrl), { waitUntil: "networkidle" });
+    await ordinary.getByRole("button", { name: /keyboard shortcuts/i }).click();
+    await ordinary.getByRole("dialog").waitFor();
+    assert.equal(await ordinary.evaluate(() => "__cutoutTest" in window), false);
+    await ordinary.close();
+  }
+
   const headline = await page.textContent(".idle-headline");
   assert.equal(headline?.trim(), "Remove the background.");
 

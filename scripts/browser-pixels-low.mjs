@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { webkit } from "playwright";
-import { launchChrome, bypassCsp, webkitCrashed, tolerateWebkitCrash } from "./chrome.mjs";
+import { launchChrome, bypassCsp, skipClosedWebkitLeg, tolerateWebkitCrash } from "./chrome.mjs";
 import { testNativeDecoders } from "./native-decoders.mjs";
 import { requireCutout } from "./require-server.mjs";
 import { appCandidates } from "./app-url.mjs";
@@ -232,9 +232,7 @@ test("native HEIC small/extreme sizes either encode or report dimensions and ret
         assert.match(control.cause, /does not support these output dimensions/);
       }
     } catch (error) {
-      if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      await skipClosedWebkitLeg(t, name, error);
     } finally {
       await browser.close();
     }
@@ -244,6 +242,7 @@ test("native HEIC small/extreme sizes either encode or report dimensions and ret
 test("workspace refuses blank/corrupt exports with specific UI copy and no download or saved mark", async (t) => {
   for (const [name, format, launch] of [
     ["Chrome", "avif", launchChrome],
+    ["Chrome", "heic", launchChrome],
     ["WebKit", "heic", async () => bypassCsp(await webkit.launch())],
   ]) {
     const browser = await launch();
@@ -287,12 +286,29 @@ test("workspace refuses blank/corrupt exports with specific UI copy and no downl
         });
         window.showSaveFilePicker = undefined;
       });
-      // Prime HEIC's independent capability probe, and prove a real download first.
-      const healthy = page.waitForEvent("download");
+      // An unavailable encoder must refuse the real download before the decoder fault checks.
+      const supported = await page.evaluate(async (format) => {
+        const { codecSupported } = await import("/src/lib/still-encode.ts");
+        return codecSupported(format === "heic" ? "hvc1.1.6.L93.B0" : "av01.0.04M.08", 194, 98);
+      }, format);
+      const healthy = supported && page.waitForEvent("download");
       await page.evaluate(
         (format) => window.__cutoutTest.useWorkspace.getState().downloadActive(format),
         format,
       );
+      if (!supported) {
+        const message = `This browser couldn’t encode ${format.toUpperCase()} at 194 × 98. Try different export dimensions or choose PNG${format === "heic" ? " or AVIF" : ""}.`;
+        await page.getByText(message, { exact: true }).first().waitFor();
+        const { saved, exporting } = await page.evaluate(() => {
+          const { saved, exporting } = window.__cutoutTest.useWorkspace.getState();
+          return { saved, exporting };
+        });
+        assert.equal(saved, false);
+        assert.equal(exporting, false);
+        assert.equal(downloads, 0);
+        t.diagnostic(`${name}: verified unavailable ${format} produces no download or saved mark`);
+        continue;
+      }
       await healthy;
       assert.equal(downloads, 1);
       for (const fault of ["blank", "corrupt"]) {
@@ -341,9 +357,7 @@ test("workspace refuses blank/corrupt exports with specific UI copy and no downl
         assert.equal(downloads, 1, "refused exports produce no additional download");
       }
     } catch (error) {
-      if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      await skipClosedWebkitLeg(t, name, error);
     } finally {
       await browser.close();
     }
@@ -403,9 +417,7 @@ test("a real failed capability import is safe for shared callers without claimin
       // The same module URL can remain failed in the browser's module map. Recovery of
       // the app-owned promise is tested above; this is deliberately no network-retry assertion.
     } catch (error) {
-      if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      await skipClosedWebkitLeg(t, name, error);
     } finally {
       await browser.close();
     }
@@ -582,9 +594,7 @@ test("workspace contains native AVIF transparency before Blob/download/share and
         png: { type: "image/png", size: [1, 1], alpha: 0 },
       });
     } catch (error) {
-      if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      t.diagnostic("WebKit leg skipped: Linux WPE WebKit crashed (recorded environment limit)");
-      continue;
+      await skipClosedWebkitLeg(t, name, error);
     } finally {
       await browser.close();
     }

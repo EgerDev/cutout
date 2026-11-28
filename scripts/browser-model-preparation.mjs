@@ -4,8 +4,9 @@
 // timeout offers Retry that starts a fresh wait, Download all keeps going past a failure
 // and stops when cancelled, and a late completion never reaches a reopened panel. A wait
 // that ends early after saving files to the real Cache API still offers Retry (which keeps
-// those files) beside Clear. The loader's sharing, deadlines and disposal are covered in
-// src/lib (idle-model, models).
+// those files) beside Clear. A withdrawn model (model-notices.ts) is never offered: its row
+// appears only to clear files an earlier version left. The loader's sharing, deadlines and
+// disposal are covered in src/lib (idle-model, models).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launchChrome } from "./chrome.mjs";
@@ -25,8 +26,6 @@ const appUrl = await requireCutout(appCandidates("http://127.0.0.1:8080/"));
 const STUB = `
 const REPO = {
   birefnet: "studioludens/birefnet-lite-512",
-  "swin2sr-x2": "Xenova/swin2SR-lightweight-x2-64",
-  "swin2sr-x4": "Xenova/swin2SR-compressed-sr-x4-48",
   depth: "onnx-community/depth-anything-v2-small",
 };
 export async function prepareModel(id, onProgress, options = {}) {
@@ -128,18 +127,18 @@ test("a timed-out wait offers Retry, and Retry starts a fresh wait", async () =>
 });
 
 test("Download all keeps going past a failure, reports it, and Retry targets that model", async () => {
-  const { page, close } = await openPanel({ "swin2sr-x4": ["fail", "resolve"], "*": "resolve" });
+  const { page, close } = await openPanel({ birefnet: ["fail", "resolve"], "*": "resolve" });
   try {
     await page.getByRole("button", { name: "Download all now", exact: true }).click();
     await note(page, "Some models couldn’t be prepared. Try again.");
     assert.deepEqual(
       (await calls(page)).map((c) => c.id),
-      ["birefnet", "swin2sr-x2", "swin2sr-x4", "depth"],
-      "every model is tried, in order, after one fails",
+      ["birefnet", "depth"],
+      "every offered model is tried, in order, after one fails",
     );
     await enabled(page, "Download Depth Anything V2 small");
-    await page.getByRole("button", { name: "Retry Swin2SR ×4", exact: true }).click();
-    await enabled(page, "Download Swin2SR ×4");
+    await page.getByRole("button", { name: "Retry BiRefNet lite", exact: true }).click();
+    await enabled(page, "Download BiRefNet lite");
     assert.equal(await page.getByRole("status").count(), 0);
   } finally {
     await close();
@@ -147,17 +146,14 @@ test("Download all keeps going past a failure, reports it, and Retry targets tha
 });
 
 test("cancelling Download all ends the current wait and starts no further model", async () => {
-  const { page, close } = await openPanel({ "swin2sr-x2": "hang", "*": "resolve" });
+  const { page, close } = await openPanel({ birefnet: "hang", "*": "resolve" });
   try {
     await page.getByRole("button", { name: "Download all now", exact: true }).click();
-    await page.waitForFunction(() => globalThis.__prep.calls.length === 2);
+    await page.waitForFunction(() => globalThis.__prep.calls.length === 1);
     await page.getByRole("button", { name: "Cancel download all", exact: true }).click();
     await note(page, "Stopped waiting. Models that finished stay on this device.");
     await page.waitForTimeout(300);
-    assert.deepEqual(await calls(page), [
-      { id: "birefnet", aborted: false },
-      { id: "swin2sr-x2", aborted: true },
-    ]);
+    assert.deepEqual(await calls(page), [{ id: "birefnet", aborted: true }]);
     await enabled(page, "Download all now");
   } finally {
     await close();
@@ -236,17 +232,17 @@ test("a timed-out wait that saved a file offers Retry above Clear; Retry keeps t
 });
 
 test("a failed wait that saved a file can still be cleared, which leaves Download", async () => {
-  const { page, close } = await openPanel({ "swin2sr-x2": ["partial-fail"] });
+  const { page, close } = await openPanel({ birefnet: ["partial-fail"] });
   try {
-    const x2 = "Swin2SR ×2";
-    await page.getByRole("button", { name: `Download ${x2}`, exact: true }).click();
-    await row(page, x2).getByText("Didn’t finish", { exact: true }).waitFor();
-    assert.deepEqual(await buttons(page, x2), ["Retry", "Clear"]);
-    await page.getByRole("button", { name: `Clear ${x2}`, exact: true }).click();
+    const remover = "BiRefNet lite";
+    await page.getByRole("button", { name: `Download ${remover}`, exact: true }).click();
+    await row(page, remover).getByText("Didn’t finish", { exact: true }).waitFor();
+    assert.deepEqual(await buttons(page, remover), ["Retry", "Clear"]);
+    await page.getByRole("button", { name: `Clear ${remover}`, exact: true }).click();
     await note(page, "Removed 1 currently cached file. Active downloads can save files again.");
-    await enabled(page, `Download ${x2}`);
-    assert.deepEqual(await buttons(page, x2), ["Download"]);
-    assert.equal(await cachedFiles(page, "swin2sr-x2"), 0);
+    await enabled(page, `Download ${remover}`);
+    assert.deepEqual(await buttons(page, remover), ["Download"]);
+    assert.equal(await cachedFiles(page, "birefnet"), 0);
   } finally {
     await close();
   }
@@ -254,26 +250,69 @@ test("a failed wait that saved a file can still be cleared, which leaves Downloa
 
 test("Download all reports a model that stopped after saving a file; its Retry finishes it", async () => {
   const { page, close } = await openPanel({
-    "swin2sr-x4": ["partial-fail", "resolve"],
+    depth: ["partial-fail", "resolve"],
     "*": "resolve",
   });
   try {
-    const x4 = "Swin2SR ×4";
+    const depth = "Depth Anything V2 small";
     await page.getByRole("button", { name: "Download all now", exact: true }).click();
     await note(page, "Some models couldn’t be prepared. Try again.");
-    assert.deepEqual(await buttons(page, x4), ["Retry", "Clear"]);
-    await enabled(page, `Retry ${x4}`);
-    await page.getByRole("button", { name: `Retry ${x4}`, exact: true }).click();
-    await row(page, x4)
+    assert.deepEqual(await buttons(page, depth), ["Retry", "Clear"]);
+    await enabled(page, `Retry ${depth}`);
+    await page.getByRole("button", { name: `Retry ${depth}`, exact: true }).click();
+    await row(page, depth)
       .getByText(/ · on this device$/)
       .waitFor();
-    assert.deepEqual(await buttons(page, x4), ["Clear"]);
-    assert.equal(await cachedFiles(page, "swin2sr-x4"), 1);
+    assert.deepEqual(await buttons(page, depth), ["Clear"]);
+    assert.equal(await cachedFiles(page, "depth"), 1);
     assert.equal(await page.getByRole("status").count(), 0);
     assert.deepEqual(
       (await calls(page)).map((call) => call.id),
-      ["birefnet", "swin2sr-x2", "swin2sr-x4", "depth", "swin2sr-x4"],
+      ["birefnet", "depth", "depth"],
     );
+  } finally {
+    await close();
+  }
+});
+
+test("withdrawn Swin2SR has no row until an earlier version's files remain, then only Clear", async () => {
+  const { page, close } = await openPanel({ "*": "resolve" });
+  try {
+    const panel = page.getByRole("dialog");
+    await enabled(page, "Download BiRefNet lite");
+    assert.doesNotMatch(await panel.innerText(), /Swin2SR/);
+    // Given files an earlier version cached for both withdrawn models.
+    await page.evaluate(async () => {
+      const cache = await caches.open("transformers-cache");
+      for (const repo of ["Xenova/swin2SR-lightweight-x2-64", "Xenova/swin2SR-compressed-sr-x4-48"])
+        await cache.put(
+          `https://huggingface.co/${repo}/resolve/main/config.json`,
+          new Response("{}", { headers: { "content-type": "application/json" } }),
+        );
+    });
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+    await openModels(page);
+    for (const label of ["Swin2SR ×2", "Swin2SR ×4"]) {
+      await row(page, label)
+        .getByText("No longer offered · left by an earlier version", { exact: true })
+        .waitFor();
+      assert.deepEqual(await buttons(page, label), ["Clear"]);
+    }
+    // Download all prepares only the offered models.
+    await page.getByRole("button", { name: "Download all now", exact: true }).click();
+    await note(page, "All models are ready in this browser. Cached files are listed above.");
+    assert.deepEqual(
+      (await calls(page)).map((call) => call.id),
+      ["birefnet", "depth"],
+    );
+    // Clearing removes the files and the row with them.
+    await page.getByRole("button", { name: "Clear Swin2SR ×2", exact: true }).click();
+    await note(page, "Removed 1 currently cached file. Active downloads can save files again.");
+    await row(page, "Swin2SR ×2").waitFor({ state: "detached" });
+    assert.equal(await cachedFiles(page, "swin2sr-x2"), 0);
+    assert.equal(await cachedFiles(page, "swin2sr-x4"), 1, "the other model's files stay");
+    assert.equal(await page.getByRole("button", { name: /^Download Swin2SR/ }).count(), 0);
   } finally {
     await close();
   }

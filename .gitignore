@@ -41,3 +41,6 @@ CODEX-PROMPT.md
 /docs/DEVIN_CROSS_PLATFORM_VERIFICATION_PROMPT.md
 /docs/roadmaps/
 /docs/superpowers/
+
+# Default local model mirror created by scripts/mirror-models.mjs.
+/models/

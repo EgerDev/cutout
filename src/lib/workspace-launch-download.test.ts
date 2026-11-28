@@ -55,7 +55,7 @@ const hooks = registerHooks({
     if (specifier === "./clipboard") source = "export const copyPngOrShare = () => {};";
     if (specifier === "./metadata-client")
       source =
-        "export const stripExportMetadata = () => globalThis.launchDownloads.strip(); export const cleanedFilename = () => ''; export const downscaleNotice = () => {}; export const stripOriginalMetadata = () => {};";
+        "export const stripExportMetadata = () => globalThis.launchDownloads.strip(); export const cleanedFilename = () => ''; export const cleanedNotice = () => {}; export const stripOriginalMetadata = () => {};";
     if (specifier === "./files")
       source = `
       export const beginSavePicker = () => globalThis.launchDownloads.picker();

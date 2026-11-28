@@ -15,7 +15,8 @@ You need:
 - optional: [wabt](https://github.com/WebAssembly/wabt) **1.0.37** on your `PATH` (`wat2wasm --version`). CI installs that exact release for the SIMD keyer byte-identity check. Without it, `test:unit` skips that check unless `CUTOUT_REQUIRE_TOOLS=1`.
 
 ```sh
-npm ci                                            # installs exactly the lockfile, then patches transformers.js and onnxruntime-web
+npm ci --ignore-scripts
+node scripts/patch-dependencies.mjs
 npx playwright install chromium firefox webkit    # browsers for the test suites
 npm run dev                                       # http://127.0.0.1:8080
 ```
@@ -26,7 +27,7 @@ context: the browser gives it no model cache (models download again on every loa
 WebGPU, no multithreaded inference and no clipboard or sharing, so it is slower and some
 features behave differently than on `localhost` or HTTPS.
 
-`npm ci` runs `scripts/patch-dependencies.mjs`, which patches transformers.js and
+The explicit patch step updates transformers.js and
 onnxruntime-web in `node_modules`. It fails loudly if the upstream code no longer matches; if
 you update either package, update the patch table in that script too.
 

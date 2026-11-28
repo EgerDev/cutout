@@ -1,7 +1,25 @@
 /**
  * Corrections applied inside the build to artifacts Nitro/TanStack emit. Kept
- * pure and in scripts/ so the rules can be unit tested without a build.
+ * in scripts/ so the rules can be unit tested without a build.
  */
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+
+/** zlib puts the build OS in gzip header byte 9. Use RFC 1952's "unknown" for release variants. */
+export function normalizeTransportGzip(publicDir, sourceDir) {
+  for (const file of readdirSync(publicDir, { recursive: true, withFileTypes: true })) {
+    if (!file.isFile() || !file.name.endsWith(".gz")) continue;
+    const path = join(file.parentPath, file.name);
+    if (existsSync(join(sourceDir, relative(publicDir, path))) || !existsSync(path.slice(0, -3)))
+      continue;
+    const bytes = readFileSync(path);
+    // Nitro uses a simple deflate header without optional fields or a header checksum.
+    if (bytes.length < 18 || bytes.readUInt32BE(0) !== 0x1f8b0800)
+      throw new Error(`Unexpected generated gzip header: ${path}`);
+    bytes[9] = 255;
+    writeFileSync(path, bytes);
+  }
+}
 
 /** Nitro's transport-encoding suffixes, same table as its internal EncodingMap. */
 const TRANSPORT_SUFFIX = /\.(gz|br|zst)$/;

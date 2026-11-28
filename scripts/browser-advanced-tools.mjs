@@ -7,6 +7,8 @@ const verifiedAppUrl = (await requireCutout(appCandidates("http://127.0.0.1:8080
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { launchChrome } from "./chrome.mjs";
+import { ENHANCE_WITHDRAWN_MESSAGE } from "../src/lib/model-notices.ts";
+import { openEnhanceGate } from "./enhance-gate.mjs";
 
 let browser, page;
 const url = verifiedAppUrl;
@@ -481,6 +483,9 @@ test("cast silhouettes use subject bounds when the original has transparent marg
 });
 
 test("closing Enhance mid-run stops it, and Cancel works while the model is still loading", async () => {
+  // Swin2SR is withdrawn, so the dormant dialog is reached through a test-only open gate.
+  await openEnhanceGate(page);
+  await page.reload();
   // Given every model request held unanswered, so each run stays in its first-time load.
   const held = [];
   const loading = new Set();
@@ -561,6 +566,61 @@ test("closing Enhance mid-run stops it, and Cancel works while the model is stil
     return { status: items[0].status, enhanced: items[0].enhanced ?? null };
   });
   assert.deepEqual(item, { status: "done", enhanced: null });
+});
+
+test("withdrawn Enhance: no tool, a direct call refuses, and a larger export Size needs no model", async () => {
+  // Given every off-site request recorded and refused: nothing below may need one.
+  const offsite = [];
+  await page.context().route("**/*", (route) => {
+    const { hostname, href } = new URL(route.request().url());
+    if (hostname === "127.0.0.1" || hostname === "localhost") return route.continue();
+    offsite.push(href);
+    return route.abort();
+  });
+  await page.waitForFunction(() => Boolean(window.__cutoutTest?.useWorkspace));
+  await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 96;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 96, 96);
+    ctx.fillStyle = "black";
+    ctx.fillRect(24, 24, 48, 48);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    const store = window.__cutoutTest.useWorkspace;
+    store.getState().receiveFiles([new File([blob], "graphic.png", { type: "image/png" })]);
+    while (store.getState().items[0]?.status !== "done")
+      await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  const tools = page.getByRole("toolbar", { name: "Editing tools" });
+  await tools.getByRole("button", { name: "Brush", exact: true }).waitFor();
+  assert.equal(await tools.getByRole("button", { name: "Enhance", exact: true }).count(), 0);
+  // When something still asks the store to enhance.
+  const refused = await page.evaluate(async () => {
+    const store = window.__cutoutTest.useWorkspace;
+    await store.getState().enhanceActive({ scale: 2 });
+    const s = store.getState();
+    return { error: s.errorMessage, enhancing: s.enhancing, enhanced: s.items[0].enhanced ?? null };
+  });
+  // Then it refuses without starting, and the plain export resize still enlarges the image.
+  assert.deepEqual(refused, { error: ENHANCE_WITHDRAWN_MESSAGE, enhancing: null, enhanced: null });
+  const exported = await page.evaluate(async (base) => {
+    const { encodeExport } = await import(`${base}/src/lib/editor/export.ts`);
+    const { defaults } = await import(`${base}/src/lib/editor/model.ts`);
+    const item = window.__cutoutTest.useWorkspace.getState().items[0];
+    const settings = { ...defaults, exportWidth: 192, exportHeight: 192 };
+    const result = await encodeExport({ result: item.resultBlob, source: item.source, settings });
+    const bitmap = await createImageBitmap(result.blob);
+    const size = [bitmap.width, bitmap.height];
+    bitmap.close();
+    return { source: [item.width, item.height], reported: [result.width, result.height], size };
+  }, base);
+  assert.deepEqual(exported, { source: [96, 96], reported: [192, 192], size: [192, 192] });
+  assert.deepEqual(
+    offsite.filter((href) => /swin2sr/i.test(href)),
+    [],
+    "a Swin2SR file was requested",
+  );
 });
 
 test("depth-render cancellation settles while shared inference finishes safely", async () => {

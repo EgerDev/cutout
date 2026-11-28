@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import sharp from "sharp";
+import { ENHANCE_OFFERED } from "../src/lib/model-notices.ts";
 import { appCandidates, e2eUrl } from "./app-url.mjs";
 import { launchChrome } from "./chrome.mjs";
 import { requireCutout } from "./require-server.mjs";
@@ -123,6 +124,75 @@ test("keyboard shortcut help", async (t) => {
   await page.keyboard.press("?");
   await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
   await audit(page, "shortcut help");
+});
+
+/**
+ * WCAG 2.5.3 Label in Name: a control whose aria-label replaces what it shows must still
+ * contain that text, so someone using speech input can say what they see. The zoom
+ * button showed "100%" as "Fit to view"; the batch preset showed "Preset for selected" as
+ * "Batch preset". Visible text is what renders: hidden short/long label variants and
+ * aria-hidden badges are skipped.
+ */
+async function labelsMissingFromNames(page) {
+  return page.evaluate(() => {
+    const norm = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
+    const shown = (root, skip) => {
+      let text = "";
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const parent = node.parentElement;
+        if (!parent?.checkVisibility() || parent.closest("[aria-hidden='true']")) continue;
+        if (skip && parent.closest(skip)) continue;
+        text += ` ${node.textContent}`;
+      }
+      return norm(text);
+    };
+    const controls = document.querySelectorAll(
+      "button[aria-label], a[aria-label], input[aria-label], select[aria-label], textarea[aria-label], [role='button'][aria-label], [role='menuitem'][aria-label], [role='radio'][aria-label], [role='checkbox'][aria-label]",
+    );
+    const missing = [];
+    for (const control of controls) {
+      if (!control.checkVisibility() || control.closest("[inert], [aria-hidden='true']")) continue;
+      const field = /^(INPUT|SELECT|TEXTAREA)$/.test(control.tagName);
+      const label = field ? control.closest("label") : control;
+      if (!label) continue;
+      const visible = shown(label, field ? "input, select, textarea, output, kbd" : null);
+      const name = norm(control.getAttribute("aria-label"));
+      const bare = (text) => text.replace(/\s/g, "");
+      if (visible && !bare(name).includes(bare(visible)))
+        missing.push(`"${visible}" named "${name}"`);
+    }
+    return missing;
+  });
+}
+
+test("every control's name includes the label it shows (WCAG 2.5.3)", async (t) => {
+  const page = await open(t);
+  await cutout(page);
+  const missing = new Set();
+  const check = async () => (await labelsMissingFromNames(page)).forEach((m) => missing.add(m));
+  await check();
+  await sheet(page, "Adjust", "#cutout-adjust");
+  for (const summary of await page.locator("#cutout-adjust details > summary").all())
+    await summary.click();
+  await check();
+  await page.keyboard.press("Escape");
+  await sheet(page, "Info", "#cutout-info");
+  await check();
+  await page.keyboard.press("Escape");
+  if (!ENHANCE_OFFERED)
+    assert.equal(await page.getByRole("button", { name: "Enhance", exact: true }).count(), 0);
+  for (const tool of ["Brush", "Subject", ...(ENHANCE_OFFERED ? ["Enhance"] : []), "Batch (1)"]) {
+    await page.getByRole("button", { name: tool, exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    await settle(page);
+    await check();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  }
+  assert.deepEqual([...missing], []);
 });
 
 /** A store action, as the interface would call it. */

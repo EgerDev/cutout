@@ -16,13 +16,14 @@ import {
 /**
  * Download sizes measured at the pinned revisions; the range spans the variants the
  * device can take (WebGPU fp16 or fp32, WASM q8, ISNet on low-memory devices).
+ * Withdrawn models have none: they are shown only while an earlier version's files remain.
  */
-const SIZE_LABEL: Record<ModelId, string> = {
+const SIZE_LABEL: Partial<Record<ModelId, string>> = {
   birefnet: "about 90–192 MB",
-  "swin2sr-x2": "about 8 MB",
-  "swin2sr-x4": "22–55 MB",
   depth: "27–99 MB",
 };
+/** Shown on a withdrawn model's row, which offers only Clear. */
+const WITHDRAWN_NOTE = "No longer offered · left by an earlier version";
 
 type Outcome = "cancelled" | "timeout" | "failed";
 const OUTCOME_TEXT: Record<Outcome, string> = {
@@ -156,6 +157,7 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
     let failed = false;
     try {
       for (const model of MODELS) {
+        if (!model.offered) continue;
         if (allStopped.current) break;
         // A cached config alone does not prove the model is complete; the loader reuses valid cache.
         if (!(await download(model.id))) failed = true;
@@ -193,6 +195,9 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
         {MODELS.map((model) => {
           const entry = status?.find((s) => s.id === model.id);
           const cached = entry?.cachedBytes ?? 0;
+          // A withdrawn model is never offered for download; its row exists only to clear
+          // the files an earlier version cached.
+          if (!model.offered && !entry?.files) return null;
           const progress = busy[model.id];
           const ended = outcome[model.id];
           const again = ended === "failed" || ended === "timeout" ? "Retry" : "Download";
@@ -226,17 +231,19 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
                     ? progress > 0
                       ? "Downloading and preparing"
                       : "Starting…"
-                    : ended
-                      ? OUTCOME_TEXT[ended]
-                      : cached
-                        ? `${model.use} · on this device`
-                        : model.use}
+                    : !model.offered
+                      ? WITHDRAWN_NOTE
+                      : ended
+                        ? OUTCOME_TEXT[ended]
+                        : cached
+                          ? `${model.use} · on this device`
+                          : model.use}
                 </small>
               </div>
               <span className="models-size">
                 {progress !== undefined
                   ? `${Math.round(progress * 100)}%`
-                  : cached
+                  : cached || !model.offered
                     ? cachedSize(cached)
                     : SIZE_LABEL[model.id]}
               </span>
@@ -253,6 +260,8 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
                     Cancel
                   </Button>
                 )
+              ) : !model.offered ? (
+                clearButton
               ) : cached && ended && canCache ? (
                 // The last wait here didn't finish, so cached files may be only part of the
                 // model: Retry reuses them through prepareModel, and clearing is never required.

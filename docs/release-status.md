@@ -4,14 +4,13 @@ The source is public at <https://github.com/EgerDev/cutout>, published as one sq
 snapshot of the private development tree. No version has been tagged or released, and
 production hosting has not been set up.
 
-## Verification scope
+## Current public-source verification
 
-The product baseline is `620bdad67eeed18dbfe1435951ab202b760c7651`, a commit in the private
-development repository. It includes
-the verified application and subsequent test-harness portability fixes. Publication
-cleanup preserves application code, model/runtime pins, lockfile, test assertions
-and third-party source/notices. Its own source/build identity is recorded separately
-from the earlier platform receipts.
+The 0.1.0 candidate is identified by the Git commit in its build manifest. The public baseline was `3b18556a3f67658849967cd1350c47859dc2b0e9`. See the [candidate acceptance record](release/ACCEPTANCE.md), [current platform evidence](release/COMPATIBILITY.md) and [test receipts](release/PROGRESS.md).
+
+## Historical verification
+
+The following receipts predate the release-readiness branch. Their browser versions, source identity and environments differ from the current verification.
 
 | Environment                               | Recorded result and limits                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -35,8 +34,7 @@ recorded provenance. See [provenance.md](provenance.md), root `NOTICE`, and
 `public/sample-provenance.md`.
 
 The exact Xenova Swin2SR 2×/4× converted-model publisher terms remain unresolved.
-The app downloads those pinned weights separately; this source snapshot does not
-bundle them, invent a publisher license, or clear model redistribution.
+New upscaling jobs and mirror downloads of those two conversions are disabled. Earlier saved, already-enhanced results remain accessible. The [model audit](release/MODEL_AND_LICENSE_AUDIT.md) records the publisher evidence and the separate training-data question for BiRefNet.
 
 Publication snapshots exclude original private Git history, internal audit/agent
 records and restricted benchmark material. The original private repository and
@@ -47,8 +45,10 @@ history or authorize making that original repository public.
 
 Tests and artifact packaging can run outside GitHub Actions. Hosted CI runs on the public
 repository. On its Linux runners WPE WebKit can crash mid-test in any suite that renders
-the app; a WebKit leg that crashes is reported as skipped, and every leg that stays up is
-asserted as usual. Linux CI is therefore not a WebKit gate; macOS remains that gate. No release, signature or GitHub-generated attestation exists yet.
+the app. The CI coverage check fails on a skipped WebKit leg or a browser assertion failure.
+The independent local macOS WebKit checks use Apple hardware and Playwright’s WebKit build. [Linux verification receipts](release/LINUX_VERIFICATION.md)
+
+No release, signature or GitHub-generated attestation exists yet.
 
 A release needs an exact source/build identity, source/output archives, full
 source/build SBOM, checksums, accurate notes and final publication authorization.

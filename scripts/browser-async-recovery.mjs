@@ -344,7 +344,7 @@ test("batch framing changes restart quality checks before filtered ZIP can proce
     window.releaseBatch = null;
   });
   // When the selected images receive a new framing preset, without changing their blobs.
-  await page.getByLabel("Batch preset", { exact: true }).selectOption("profile");
+  await page.getByLabel("Preset for selected", { exact: true }).selectOption("profile");
   await page.getByRole("button", { name: "Apply preset", exact: true }).click();
   // Then fresh checks run and filtered exports remain guarded until they finish.
   await page.waitForFunction(() => typeof window.releaseBatch === "function", undefined, {

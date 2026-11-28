@@ -49,6 +49,11 @@ function Guide() {
       </DocSection>
 
       <DocSection title="Fix what the cutout got wrong">
+        <p>
+          Glass, wispy edges and thin subjects close in colour to the background can lose detail.
+          Use <strong>Compare</strong> to check the original. In <strong>Brush</strong>, choose
+          <strong> Restore</strong> to paint missing parts back from the original image.
+        </p>
         <dl>
           <div>
             <dt>Subject</dt>
@@ -104,10 +109,10 @@ function Guide() {
 
       <DocSection title="Make a small image bigger">
         <p>
-          <strong>Enhance</strong> enlarges an image 2× or 4× on your device. 2× suits clean images;
-          4× also cleans up small or heavily compressed photos and needs a one-time download of up
-          to 55 MB. If you plan to print, choose the size and Enhance makes the image just big
-          enough for it.
+          AI upscaling (<strong>Enhance</strong>) isn’t available in this version while the licence
+          of its models is unconfirmed. To export a bigger image, set a larger width or height in{" "}
+          <strong>Adjust</strong> (up to 4096 px a side). That is a standard resize on your device:
+          it adds pixels but no detail, so a small image can look soft when enlarged.
         </p>
       </DocSection>
 
@@ -115,8 +120,8 @@ function Guide() {
         <ul>
           <li>
             <strong>Download</strong> saves the current format in one click; the arrow next to it
-            picks another. PNG, WebP, JPG and BMP always work, AVIF and HEIC where your browser can
-            encode them, and SVG for flat art.
+            picks another. Choose PNG, JPG or BMP, or SVG for flat art. WebP, AVIF and HEIC appear
+            when your browser can encode them.
           </li>
           <li>
             <strong>Adjust</strong> sets the size (up to 4096 px a side), the quality and, under{" "}

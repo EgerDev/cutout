@@ -1,5 +1,5 @@
 import { finishCutoutData } from "./defringe.ts";
-import { bitmapToPng, canvas2d, encodeCanvas, readPixels } from "./editor/canvas.ts";
+import { bitmapToPng, canvas2d, encodeCanvas, readAndCloseBitmap } from "./editor/canvas.ts";
 import { exceedsProcessingBudget, imageSizeOf, processingScale } from "./files.ts";
 import { refineRemoval } from "./background-refine.ts";
 import { resizeBitmap } from "./bitmap-resize.ts";
@@ -573,8 +573,7 @@ async function cutoutFromModel(
   const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   const width = bitmap.width,
     height = bitmap.height;
-  const read = readPixels(bitmap, width, height);
-  bitmap.close();
+  const read = readAndCloseBitmap(bitmap);
   if (!read) throw new Error("Canvas is unavailable");
   const { canvas, context: ctx, image: sourceData } = read;
   const owned: unknown[] = [];
@@ -990,8 +989,7 @@ async function sampleProbe(file: Blob) {
       return null;
     }
   }
-  const read = readPixels(probe, probe.width, probe.height);
-  probe.close();
+  const read = readAndCloseBitmap(probe);
   if (!read) return null;
   read.canvas.width = 0;
   read.canvas.height = 0;
@@ -1039,8 +1037,7 @@ async function sharpProbe(file: Blob) {
   } catch {
     return null;
   }
-  const read = readPixels(bitmap, bitmap.width, bitmap.height);
-  bitmap.close();
+  const read = readAndCloseBitmap(bitmap);
   if (!read) return null;
   read.canvas.width = 0;
   read.canvas.height = 0;
@@ -1084,8 +1081,11 @@ type Probe = Awaited<ReturnType<typeof sampleProbe>>;
 async function cutoutLooksEmpty(blob: Blob) {
   try {
     const bitmap = await createImageBitmap(blob);
-    const read = readPixels(bitmap, Math.min(96, bitmap.width), Math.min(96, bitmap.height));
-    bitmap.close();
+    const read = readAndCloseBitmap(
+      bitmap,
+      Math.min(96, bitmap.width),
+      Math.min(96, bitmap.height),
+    );
     if (!read) return false;
     read.canvas.width = 0;
     read.canvas.height = 0;

@@ -309,12 +309,25 @@ export async function evictRemovalModelCache(
 }
 
 /** The cache keys used by transformers 3.8.1 hub.js: full remote URL, or a local model path. */
+type ModelFileCache = { open(name: string): Promise<{ delete(key: string): Promise<boolean> }> };
+
 export async function evictRemovalModelFile(
   request: RemovalLoadRequest,
   env: unknown,
-  store:
-    | { open(name: string): Promise<{ delete(key: string): Promise<boolean> }> }
-    | undefined = undefined,
+  store?: ModelFileCache,
+): Promise<boolean> {
+  const route = removalModelRoute(request);
+  if (!route) return false;
+  const { modelId, revision } = REMOVAL_MODELS[request.model];
+  return evictPinnedModelFile(modelId, revision, `onnx/${route.onnxFile}`, env, store);
+}
+
+export async function evictPinnedModelFile(
+  modelId: string,
+  revision: string,
+  file: string,
+  env: unknown,
+  store?: ModelFileCache,
 ): Promise<boolean> {
   if (unknownField(env, "useBrowserCache") === false) return false;
   try {
@@ -323,32 +336,23 @@ export async function evictRemovalModelFile(
     return false;
   }
   if (!store) return false;
-  const spec = REMOVAL_MODELS[request.model];
-  const route = removalModelRoute(request);
-  if (!route) return false;
   const host = unknownField(env, "remoteHost");
   const template = unknownField(env, "remotePathTemplate");
   const remote = (typeof template === "string" ? template : "{model}/resolve/{revision}/")
-    .replaceAll("{model}", spec.modelId)
-    .replaceAll("{revision}", encodeURIComponent(spec.revision));
+    .replaceAll("{model}", modelId)
+    .replaceAll("{revision}", encodeURIComponent(revision));
   const join = (...parts: string[]) =>
     parts
       .map((part, index) =>
         index === 0 ? part.replace(/\/+$/, "") : part.replace(/^\/+|\/+$/g, ""),
       )
       .join("/");
-  const url = join(
-    typeof host === "string" ? host : "https://huggingface.co/",
-    remote,
-    "onnx",
-    route.onnxFile,
-  );
+  const url = join(typeof host === "string" ? host : "https://huggingface.co/", remote, file);
   try {
     const cache = await store.open("transformers-cache");
     await cache.delete(url);
     const local = unknownField(env, "localModelPath");
-    if (typeof local === "string")
-      await cache.delete(join(local, spec.modelId, "onnx", route.onnxFile));
+    if (typeof local === "string") await cache.delete(join(local, modelId, file));
     return true; // Already absent is also safe for the next download.
   } catch {
     return false;

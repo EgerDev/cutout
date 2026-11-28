@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import { MODEL_NOTICES } from "./model-notices.ts";
-import { MODELS, MODEL_PREPARE_TIMEOUT_MS, formatMB, type ModelId } from "./models.ts";
+import { ENHANCE_OFFERED, ENHANCE_WITHDRAWN_MESSAGE, MODEL_NOTICES } from "./model-notices.ts";
+import {
+  MODELS,
+  MODEL_PREPARE_TIMEOUT_MS,
+  clearModelCache,
+  formatMB,
+  listModelCache,
+  type ModelId,
+} from "./models.ts";
 
 const HOOKS = `
 export async function resolve(specifier, context, next) {
@@ -36,7 +43,7 @@ export async function load(url, context, next) {
   if (base === "cutout-test:prepare-enhance")
     return held(
       15,
-      "export async function prepareUpscaler(scale, onProgress, options){ globalThis.__prepareCalls.push({ id: scale === 2 ? 'swin2sr-x2' : 'swin2sr-x4', scale, options }); onProgress?.(1); }",
+      "globalThis.__enhanceImported = true; export async function prepareUpscaler(scale, onProgress, options){ globalThis.__prepareCalls.push({ id: scale === 2 ? 'swin2sr-x2' : 'swin2sr-x4', scale, options }); onProgress?.(1); }",
     );
   if (base === "cutout-test:prepare-depth")
     return held(
@@ -63,6 +70,76 @@ test("MODELS groups cover every model notice", () => {
   for (const notice of MODEL_NOTICES) assert.ok(groups.has(notice.group), notice.id);
 });
 
+test("withdrawn Swin2SR stays listed only to clear, and each group matches only its own files", () => {
+  // The two Xenova conversions state no licence at their pins (docs/provenance.md).
+  assert.equal(ENHANCE_OFFERED, false);
+  for (const model of MODELS) {
+    const notices = MODEL_NOTICES.filter((notice) => notice.group === model.id);
+    assert.ok(notices.length > 0, `${model.id} has a notice`);
+    assert.equal(
+      model.offered,
+      notices.every((notice) => !notice.withdrawn),
+      model.id,
+    );
+    for (const other of MODEL_NOTICES)
+      assert.equal(
+        model.match.test(`https://huggingface.co/${other.id}/resolve/main/config.json`),
+        other.group === model.id,
+        `${model.id} vs ${other.id}`,
+      );
+  }
+  assert.deepEqual(
+    MODELS.filter((model) => !model.offered).map((model) => model.id),
+    ["swin2sr-x2", "swin2sr-x4"],
+  );
+});
+
+test("files an earlier version cached for a withdrawn model can be listed and cleared alone", async (t) => {
+  const keys = new Map(
+    MODEL_NOTICES.map((notice) => [
+      `https://huggingface.co/${notice.id}/resolve/${notice.revision}/config.json`,
+      new Response("{}", { headers: { "content-length": "2" } }),
+    ]),
+  );
+  const cache = {
+    keys: async () => [...keys.keys()].map((url) => ({ url })),
+    match: async (request: { url: string }) => keys.get(request.url),
+    delete: async (request: { url: string }) => keys.delete(request.url),
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    value: { open: async () => cache },
+  });
+  t.after(() =>
+    original
+      ? Object.defineProperty(globalThis, "caches", original)
+      : Reflect.deleteProperty(globalThis, "caches"),
+  );
+  const files = async () =>
+    Object.fromEntries((await listModelCache()).map((entry) => [entry.id, entry.files]));
+  assert.deepEqual(await files(), { birefnet: 2, "swin2sr-x2": 1, "swin2sr-x4": 1, depth: 1 });
+  assert.equal(await clearModelCache("swin2sr-x2"), 1);
+  assert.equal(await clearModelCache("swin2sr-x4"), 1);
+  assert.deepEqual(await files(), { birefnet: 2, "swin2sr-x2": 0, "swin2sr-x4": 0, depth: 1 });
+});
+
+test("prepareModel refuses withdrawn Swin2SR before importing its backend", async () => {
+  const { prepareModel } = await loadModels("withdrawn");
+  const calls: unknown[] = [];
+  const globals = globalThis as { __prepareCalls?: unknown; __enhanceImported?: boolean };
+  globals.__prepareCalls = calls;
+  globals.__enhanceImported = false;
+  for (const id of ["swin2sr-x2", "swin2sr-x4"] as const)
+    await assert.rejects(prepareModel(id, undefined, { timeoutMs: 1_000 }), {
+      name: "CutoutError",
+      code: "unsupported",
+      message: ENHANCE_WITHDRAWN_MESSAGE,
+    });
+  assert.deepEqual(calls, []);
+  assert.equal(globals.__enhanceImported, false, "the enhance backend was imported");
+});
+
 test("prepareModel rejects a pre-aborted wait before calling a backend", async () => {
   const { prepareModel } = await import("./models.ts");
   const calls: unknown[] = [];
@@ -81,7 +158,7 @@ test("prepareModel checks abort after a lazy backend import", async () => {
   (globalThis as { __prepareCalls?: unknown }).__prepareCalls = calls;
   const controller = new AbortController();
   const pending = prepareModel(
-    "swin2sr-x2",
+    "depth",
     (fraction) => {
       assert.notEqual(fraction, 1, "cancelled prepare must not report final progress");
     },
@@ -97,7 +174,7 @@ test("prepareModel forwards signal and a remaining budget to each backend", asyn
   const calls: Array<{ id: string; options?: { timeoutMs?: number } }> = [];
   (globalThis as { __prepareCalls?: unknown }).__prepareCalls = calls;
   const controller = new AbortController();
-  const ids: ModelId[] = ["birefnet", "swin2sr-x2", "swin2sr-x4", "depth"];
+  const ids: ModelId[] = MODELS.filter((model) => model.offered).map((model) => model.id);
   const progress: Partial<Record<ModelId, number>> = {};
   for (const id of ids) {
     await prepareModel(
@@ -110,7 +187,7 @@ test("prepareModel forwards signal and a remaining budget to each backend", asyn
   }
   assert.deepEqual(
     calls.map((call) => call.id),
-    ["birefnet", "swin2sr-x2", "swin2sr-x4", "depth"],
+    ["birefnet", "depth"],
   );
   // The backend receives the budget the import left: never more than the
   // original, visibly less wherever the import actually consumed time.
@@ -121,10 +198,6 @@ test("prepareModel forwards signal and a remaining budget to each backend", asyn
   }
   assert.ok(byId.get("birefnet")! < 900, `held import left no deduction (${byId.get("birefnet")})`);
   assert.ok(byId.get("depth")! < 900, `held import left no deduction (${byId.get("depth")})`);
-  assert.ok(
-    byId.get("swin2sr-x2")! < 1_000,
-    `held import left no deduction (${byId.get("swin2sr-x2")})`,
-  );
   assert.equal(progress.birefnet, 1);
   assert.equal(progress.depth, 1);
 });

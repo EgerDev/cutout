@@ -12,7 +12,9 @@ async function open(t, browserType, device, run) {
     ? launchChrome()
     : browserType.launch({}).then(bypassCsp));
   try {
-    const page = await browser.newPage({ ...devices[device] });
+    const page = await browser.newPage(
+      typeof device === "string" ? { ...devices[device] } : device,
+    );
     await page.goto(e2eUrl(url));
     await page.waitForFunction(() => window.__cutoutTest?.useWorkspace);
     // Playwright's Windows WebKit has no OffscreenCanvas, and Cutout rightly refuses it
@@ -27,7 +29,7 @@ async function open(t, browserType, device, run) {
     await browser.close();
   }
 }
-async function upload(page) {
+async function upload(page, touch = true) {
   const data = await page.evaluate(() => {
     const c = document.createElement("canvas");
     c.width = c.height = 96;
@@ -39,7 +41,8 @@ async function upload(page) {
     return c.toDataURL().split(",")[1];
   });
   const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Choose files", exact: true }).tap();
+  const choose = page.getByRole("button", { name: "Choose files", exact: true });
+  await (touch ? choose.tap() : choose.click());
   await (
     await chooser
   ).setFiles({ name: "phone.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") });
@@ -57,6 +60,11 @@ for (const [name, browserType, device] of [
     open(t, browserType, device, async (page) => {
       await upload(page);
       await page.getByRole("button", { name: "Adjust", exact: true }).tap();
+      // WebKit kept its native 23 px pop-up and ignored the field's size, border and radius.
+      const select = page.getByRole("combobox", { name: "Inspection view", exact: true });
+      const field = await select.boundingBox();
+      assert.ok(field.height >= 44, `select ${field.height}px tall`);
+      assert.equal(await select.evaluate((e) => getComputedStyle(e).appearance), "none");
       await page.getByText("Quality & file size", { exact: true }).tap();
       await page.getByLabel("Target file size", { exact: true }).check();
       const input = page.getByRole("spinbutton", { name: "Maximum size (KB)" });
@@ -129,6 +137,105 @@ for (const [name, browserType, device] of [
         await page.getByRole("navigation", { name: "Footer", exact: true }).isVisible(),
         true,
       );
+    }));
+}
+
+/** Waits for a dialog's entrance animation: boundingBox() reports the transformed box. */
+const settled = (locator) =>
+  locator.evaluate((e) =>
+    Promise.allSettled(
+      e
+        .getAnimations({ subtree: true })
+        .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime))
+        .map((a) => a.finished),
+    ),
+  );
+
+// A phone on its side has 320-360 px of height. Brush and Choose subject sized their canvas
+// as 100dvh minus room for the tools, which went negative and left a 2 px border with no
+// photo; the 400% reflow size (1280×1024 → 320×256) did the same on a desktop. On its side
+// the canvas and Apply share the screen; at 320×256 the dialog scrolls to Apply.
+for (const [name, browserType, device, share] of [
+  ["iPhone", webkit, "iPhone 13 landscape", 0.75],
+  ["iPhone", webkit, "iPhone SE landscape", 0.75],
+  ["Android", chromium, "Pixel 7 landscape", 0.75],
+  ["Desktop at 400%", chromium, { viewport: { width: 320, height: 256 } }, 0.5],
+]) {
+  const label = typeof device === "string" ? device : "320×256";
+  test(`${name}: Brush and Choose subject keep a usable canvas (${label})`, async (t) =>
+    open(t, browserType, device, async (page) => {
+      const touch = typeof device === "string";
+      const press = (locator) => (touch ? locator.tap() : locator.click());
+      await upload(page, touch);
+      const inner = await page.evaluate(() => innerHeight);
+      for (const [tool, canvasName, close] of [
+        ["Brush", "Erase brush canvas", "Close brush"],
+        ["Subject", "Choose subject canvas", "Close choose subject"],
+      ]) {
+        await press(page.getByRole("button", { name: tool, exact: true }));
+        const dialog = page.getByRole("dialog");
+        await dialog.waitFor();
+        await settled(dialog);
+        const canvas = dialog.getByLabel(canvasName, { exact: true });
+        const apply = dialog.getByRole("button", { name: "Apply", exact: true });
+        const view = await dialog.locator(".brush-viewport").boundingBox();
+        const photo = await canvas.boundingBox();
+        assert.ok(view.height >= inner * share, `${tool}: canvas ${view.height}px of ${inner}px`);
+        assert.ok(
+          view.y >= 0 && view.y + view.height <= inner + 1,
+          `${tool}: canvas in view (${view.y}..${view.y + view.height} of ${inner})`,
+        );
+        assert.ok(photo.height >= view.height * 0.5, `${tool}: photo ${photo.height}px tall`);
+        if (tool === "Brush") {
+          const x = photo.x + photo.width / 2,
+            y = photo.y + photo.height / 2;
+          if (touch) await page.touchscreen.tap(x, y);
+          else await page.mouse.click(x, y);
+          await page.getByText("1 stroke · Erase", { exact: true }).waitFor();
+        }
+        if (!touch) await apply.scrollIntoViewIfNeeded();
+        const action = await apply.boundingBox();
+        assert.ok(
+          action.y >= 0 && action.y + action.height <= inner + 1,
+          `${tool}: Apply in view (${action.y} of ${inner})`,
+        );
+        assert.equal(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          true,
+        );
+        await press(page.getByRole("button", { name: close, exact: true }));
+        await dialog.waitFor({ state: "detached" });
+      }
+    }));
+}
+
+// On a phone the editors' tool row wraps; Choose subject put Undo at the end of one line
+// and Redo at the start of the next.
+for (const [name, browserType, device] of [
+  ["iPhone", webkit, "iPhone 13"],
+  ["Android", chromium, "Pixel 7"],
+]) {
+  test(`${name}: Undo and Redo stay side by side in Brush and Choose subject`, async (t) =>
+    open(t, browserType, device, async (page) => {
+      await upload(page);
+      for (const [tool, close] of [
+        ["Brush", "Close brush"],
+        ["Subject", "Close choose subject"],
+      ]) {
+        await page.getByRole("button", { name: tool, exact: true }).tap();
+        const dialog = page.getByRole("dialog");
+        await dialog.waitFor();
+        await settled(dialog);
+        const undo = await dialog.getByRole("button", { name: "Undo", exact: true }).boundingBox();
+        const redo = await dialog.getByRole("button", { name: "Redo", exact: true }).boundingBox();
+        assert.ok(
+          Math.abs(undo.y - redo.y) < 1,
+          `${tool}: Undo at y ${undo.y}, Redo at y ${redo.y}`,
+        );
+        assert.ok(redo.x > undo.x, `${tool}: Redo follows Undo`);
+        await page.getByRole("button", { name: close, exact: true }).tap();
+        await dialog.waitFor({ state: "detached" });
+      }
     }));
 }
 

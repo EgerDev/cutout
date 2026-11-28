@@ -53,7 +53,7 @@ jobs:
       - name: Unit tests
         env:
           CUTOUT_REQUIRE_TOOLS: "1"
-        run: npm run test:unit
+        run: bash scripts/linux-ci-suite.sh unit
       # Shipped dependencies fail on a moderate advisory; dev-only tooling (lint, types, test) on high.
       - name: Dependency security audit
         run: |
@@ -63,7 +63,7 @@ jobs:
       - name: Server tests
         env:
           CUTOUT_REQUIRE_E2E: "1"
-        run: npm run test:server
+        run: bash scripts/linux-ci-suite.sh server
       - name: Start the production server on 8081
         run: |
           HOST=127.0.0.1 PORT=8081 nohup node .output/server/index.mjs > "$RUNNER_TEMP/server.log" 2>&1 &
@@ -78,31 +78,31 @@ jobs:
           APP_URL: http://127.0.0.1:8081/
           CUTOUT_REQUIRE_E2E: "1"
           CUTOUT_EXPECT_COMMIT: ${{ github.sha }}
-        run: npm run test:e2e
+        run: bash scripts/linux-ci-suite.sh e2e
       - name: HEIC decoder suite
         env:
           APP_URL: http://127.0.0.1:8081/
           CUTOUT_REQUIRE_E2E: "1"
           CUTOUT_EXPECT_COMMIT: ${{ github.sha }}
-        run: npm run test:heic
+        run: bash scripts/linux-ci-suite.sh heic
       - name: Content-Security-Policy suite
         env:
           APP_URL: http://127.0.0.1:8081/
           CUTOUT_REQUIRE_E2E: "1"
           CUTOUT_EXPECT_COMMIT: ${{ github.sha }}
-        run: npm run test:csp
+        run: bash scripts/linux-ci-suite.sh csp
       - name: Accessibility suite
         env:
           APP_URL: http://127.0.0.1:8081/
           CUTOUT_REQUIRE_E2E: "1"
           CUTOUT_EXPECT_COMMIT: ${{ github.sha }}
-        run: npm run test:a11y
+        run: bash scripts/linux-ci-suite.sh a11y
       - name: Mobile emulation suite
         env:
           APP_URL: http://127.0.0.1:8081/
           CUTOUT_REQUIRE_E2E: "1"
           CUTOUT_EXPECT_COMMIT: ${{ github.sha }}
-        run: npm run test:mobile
+        run: bash scripts/linux-ci-suite.sh mobile
       - name: Routes and ingest audit suites
         env:
           APP_URL: http://127.0.0.1:8081/
@@ -110,8 +110,8 @@ jobs:
           CUTOUT_REQUIRE_E2E: "1"
           CUTOUT_EXPECT_COMMIT: ${{ github.sha }}
         run: |
-          npm run test:routes
-          npm run test:ingest:audit
+          bash scripts/linux-ci-suite.sh routes
+          bash scripts/linux-ci-suite.sh ingest:audit
       - name: Server log
         if: failure()
         run: cat "$RUNNER_TEMP/server.log" || true
@@ -152,28 +152,23 @@ jobs:
           done
           cat "$RUNNER_TEMP/dev.log"
           exit 1
-      - run: npm run test:ui
-      - run: npm run test:editor
-      - run: npm run test:removal
-      - run: npm run test:formats
-      # The ten opt-in "P1 real integrity:" cases in browser-model-cache.mjs skip
-      # without RUN_REAL_MODELS=1. They are the one declared exclusion, verified
-      # by exact case name; the strict gate is linux-ci.mjs --real-models or the
-      # Mac real-model run (see DEPLOYMENT.md "Ordinary and real-model lanes").
-      # The default shell would be "bash -e" without pipefail, letting a failing
-      # suite exit 0 through the tee; explicit bash runs "-eo pipefail" so the
-      # suite's own status is preserved (the skip check below still re-verifies
-      # the saved log and rejects failed or incomplete summaries).
-      - run: npm run test:advanced 2>&1 | tee "$RUNNER_TEMP/advanced.log"
-        shell: bash
-      - name: Advanced suite skip accounting
-        run: node scripts/linux-ci.mjs --verify-skips "$RUNNER_TEMP/advanced.log"
+      - name: Ui suite (SwiftShader for graphics checks)
+        env:
+          CUTOUT_GRAPHICS_BACKEND: swiftshader
+        run: bash scripts/linux-ci-suite.sh ui
+      - name: Editor suite (SwiftShader for graphics checks)
+        env:
+          CUTOUT_GRAPHICS_BACKEND: swiftshader
+        run: bash scripts/linux-ci-suite.sh editor
+      - run: bash scripts/linux-ci-suite.sh removal
+      - run: bash scripts/linux-ci-suite.sh formats
+      - run: bash scripts/linux-ci-suite.sh advanced
       - name: UI audit suites
         run: |
           CUTOUT_BROWSER_PROFILE=$(mktemp -d "$RUNNER_TEMP/cutout-ui.XXXXXX")
           export CUTOUT_BROWSER_PROFILE
           trap 'rm -rf "$CUTOUT_BROWSER_PROFILE"' EXIT
-          npm run test:ui:audit
+          bash scripts/linux-ci-suite.sh ui:audit
       - name: Dev server log
         if: failure()
         run: cat "$RUNNER_TEMP/dev.log" || true

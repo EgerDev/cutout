@@ -93,7 +93,7 @@ test("unblend keeps faint edge pixels in hue when the backdrop estimate is off",
 });
 
 import { edgeBand } from "./decontaminate.ts";
-import { dilateSquare } from "../morphology.ts";
+import { dilateSquare, slideExtreme } from "../morphology.ts";
 
 function naiveDilate(mark: Uint8Array, width: number, height: number, radius: number) {
   const out = mark.slice();
@@ -177,4 +177,42 @@ test("Auto samples the backdrop when a previous Manual colour remains in setting
   decontaminatePixels(previousManual, 2, 1, 100, 1, { r: 0, g: 255, b: 0 }, "auto");
   // Then a hidden Manual setting cannot change Auto's estimated backdrop.
   assert.deepEqual(previousManual, expected);
+});
+
+test("slideExtreme matches a scan of the whole window, growing and shrinking", () => {
+  let seed = 11;
+  const rand = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  for (const [width, height] of [
+    [37, 23],
+    [5, 90],
+    [90, 5],
+    [1, 1],
+    [2, 31],
+  ] as const)
+    for (const radius of [1, 3, 4, 10, 40])
+      for (const grow of [true, false]) {
+        const src = new Uint8Array(width * height);
+        for (let i = 0; i < src.length; i += 1)
+          src[i] = rand() < 0.4 ? 0 : rand() < 0.5 ? 255 : Math.floor(rand() * 256);
+        const expected = new Uint8Array(src.length);
+        for (let y = 0; y < height; y += 1)
+          for (let x = 0; x < width; x += 1) {
+            let extreme = grow ? 0 : 255;
+            for (let ny = Math.max(0, y - radius); ny <= Math.min(height - 1, y + radius); ny += 1)
+              for (
+                let nx = Math.max(0, x - radius);
+                nx <= Math.min(width - 1, x + radius);
+                nx += 1
+              ) {
+                const value = src[ny * width + nx]!;
+                extreme = grow ? Math.max(extreme, value) : Math.min(extreme, value);
+              }
+            expected[y * width + x] = extreme;
+          }
+        assert.deepEqual(
+          slideExtreme(src, width, height, radius, grow),
+          expected,
+          `${width}x${height} r=${radius} grow=${grow}`,
+        );
+      }
 });

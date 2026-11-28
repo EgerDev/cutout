@@ -11,7 +11,11 @@ import tailwindcss from "@tailwindcss/vite";
 import { nitro } from "nitro/vite";
 import type { Nitro } from "nitro/types";
 import { SECURITY_HEADERS, STRICT_CSP } from "./server/headers.ts";
-import { fixPublicAssetEncodings, rewriteManifestFilePaths } from "./scripts/build-fixups.mjs";
+import {
+  fixPublicAssetEncodings,
+  normalizeTransportGzip,
+  rewriteManifestFilePaths,
+} from "./scripts/build-fixups.mjs";
 import { inlineScriptHashes, policyFor } from "./scripts/csp.mjs";
 import {
   modelHostFrom,
@@ -37,6 +41,10 @@ const NOT_FOUND = "/404";
 
 /** Public origin for canonical/og URLs and the sitemap, e.g. https://cutout.example.com. */
 const SITE_URL = siteUrlFrom(process.env.SITE_URL);
+// Release archives use the commit time for generated static metadata.
+const releaseDate = process.env.SOURCE_DATE_EPOCH
+  ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000)
+  : undefined;
 const HSTS_HEADERS = SITE_URL.startsWith("https:")
   ? { "Strict-Transport-Security": "max-age=31536000" }
   : {};
@@ -115,13 +123,31 @@ function archiveAssetsPlugin() {
   return {
     name: "cutout:archive-assets",
     transform: {
-      filter: { id: /^#nitro\/virtual\/public-assets-data$/ },
-      handler(code: string) {
+      filter: { id: /^#nitro\/virtual\/(public-assets-data|routing)$/ },
+      handler(code: string, id: string) {
+        if (id.endsWith("/routing")) {
+          if (!releaseDate) return;
+          // Nitro hashes the checkout's absolute renderer path into these generated bindings.
+          const names = new Map<string, string>();
+          return code.replace(/\b_lazy_[a-zA-Z0-9_]+\b/g, (name) => {
+            if (!names.has(name)) names.set(name, `cutoutLazyHandler${names.size}`);
+            return names.get(name)!;
+          });
+        }
         if (!code.startsWith("export default "))
           throw new Error("public-assets-data: expected an `export default {…}` module");
         const assets = JSON.parse(code.slice(15).replace(/;\s*$/, ""));
+        // Nitro inserts asset records as concurrent reads finish.
+        const ordered = Object.fromEntries(
+          Object.keys(assets)
+            .sort()
+            .map((id) => {
+              if (releaseDate) assets[id].mtime = releaseDate.toISOString();
+              return [id, assets[id]];
+            }),
+        );
         return {
-          code: `export default ${JSON.stringify(fixPublicAssetEncodings(assets), null, 2)};`,
+          code: `export default ${JSON.stringify(fixPublicAssetEncodings(ordered), null, 2)};`,
           map: null,
         };
       },
@@ -170,6 +196,12 @@ function cutoutBuild(nitro: Nitro) {
   nitro.hooks.hook("prerender:generate", (route) => {
     if (route.route === NOT_FOUND && route.error?.status === 404) route.error = undefined;
     if (route.error || !route.contentType?.includes("text/html") || !route.contents) return;
+    // TanStack serializes each static route match's update time into its hydration script.
+    if (releaseDate)
+      route.contents = route.contents.replace(
+        /(,u:)\d+(,s:"success",ssr:)/g,
+        (_, before, after) => before + releaseDate.getTime() + after,
+      );
     const html = route.contents;
     const csp = policyFor(inlineScriptHashes(html));
     if (route.route === NOT_FOUND) {
@@ -190,7 +222,7 @@ function cutoutBuild(nitro: Nitro) {
       );
     await out("version.json", JSON.stringify(await buildVersion()));
     await out("robots.txt", robotsTxt(SITE_URL));
-    await out(".well-known/security.txt", securityTxt(new Date(), SITE_URL));
+    await out(".well-known/security.txt", securityTxt(releaseDate ?? new Date(), SITE_URL));
     if (SITE_URL) await out("sitemap.xml", sitemapXml(SITE_URL, PAGES));
   });
 }
@@ -241,6 +273,16 @@ export default defineConfig(({ command, isPreview, mode }) => ({
   plugins: [
     clientOnlyPlugin(),
     portableManifestPlugin(),
+    releaseDate && {
+      name: "cutout:release-gzip",
+      apply: "build",
+      applyToEnvironment: (env) => env.name === "nitro",
+      // Prerender compression has finished. Nitro will now hash the public files for its ETags.
+      buildStart() {
+        const { environments, publicDir } = this.environment.config;
+        normalizeTransportGzip(environments.client.build.outDir, publicDir);
+      },
+    },
     devHeadersPlugin(),
     tailwindcss(),
     tanstackStart(),
@@ -248,6 +290,7 @@ export default defineConfig(({ command, isPreview, mode }) => ({
       ? [
           nitro({
             preset: process.env.NITRO_PRESET || "node-server",
+            ...(releaseDate && { compatibilityDate: releaseDate.toISOString().slice(0, 10) }),
             // Runs inside the Nitro bundle build, where the generated
             // #nitro/virtual/public-assets-data module is transformed.
             rolldownConfig: { plugins: [archiveAssetsPlugin()] },

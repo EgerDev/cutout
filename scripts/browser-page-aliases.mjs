@@ -140,7 +140,7 @@ for (const [name, launch] of [
       );
     } catch (error) {
       if (name !== "WebKit" || !webkitCrashed(error)) throw error;
-      return t.skip("Linux WPE WebKit crashed (recorded environment limit)");
+      return t.skip("Linux WPE WebKit target closed");
     } finally {
       await browser.close();
     }

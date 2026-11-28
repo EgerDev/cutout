@@ -82,6 +82,11 @@ only for hashes and the HEIC/licence texts.
   height and hides the dock and batch rail, so the stage reflows above it. In short
   landscape the panel sits at the side, the stage gives up its width, and a closed panel
   leaves sideways (sliding down left its head over the stage).
+- Brush and Choose subject follow the same rule. In short landscape (≤ 500 px tall,
+  ≥ 540 px wide) the canvas takes the dialog's full height on the left; the title and
+  Apply row stay fixed in a column beside it and the tools between them scroll. Elsewhere
+  the canvas never drops below 10rem and the dialog scrolls instead (stacked, a phone on
+  its side left the photo no height at all).
 - Safe-area insets pad the header, idle screen, footer, sheets and dialogs.
 
 ## 5. Components
@@ -89,10 +94,10 @@ only for hashes and the HEIC/licence texts.
 - **Button** (`components/ui/button-variants.ts`): `primary`, `secondary` (bordered, the
   default for dialog actions), `ghost` (toolbars, row actions), `quiet`; sizes `sm` 44 px,
   `md` 48 px, `pill`, `icon` 44 px. Press scales to 0.97; disabled never scales.
-- **Editing tools** (`active-workspace.tsx`): Undo, Redo | Brush, Subject, Enhance, Batch,
-  each icon plus label. Compact: six equal columns, icon over label. Batch keeps the
-  accessible name "Batch (N)" and shows a count badge only above one image. Hints in
-  tooltips.
+- **Editing tools** (`active-workspace.tsx`): Undo, Redo | Brush, Subject, Batch (Enhance
+  only while its models are offered), each icon plus label. Compact: equal columns, icon
+  over label. Batch keeps the accessible name "Batch (N)" and shows a count badge only
+  above one image. Hints in tooltips.
 - **Dock** (`toolbar.tsx`, `download-menu.tsx`): Compare, Copy or Share, Download split
   (current format in one click, chevron opens "Download as"), Adjust, Info. Compact: one
   row, icon over label, 52 px tall; labels drop to screen-reader text below 360 px. Copy
@@ -113,11 +118,13 @@ only for hashes and the HEIC/licence texts.
   and provenance, More from the file, How it was cut out, On-device models, All metadata)
   of term/value pairs. Location adds a privacy note and an explicit external Maps link.
 - **Controls**: one slider row (`edit-slider.tsx`: label, value with unit, range with
-  `aria-valuetext`); fields 40 px (44 px and 16 px text on touch); swatches with an offset
-  active ring; segmented radio groups with arrow keys and one tab stop
-  (`radio-keys.ts`), which falls to the first offered option when the chosen one is not
-  offered (a restored export format this browser can't encode) without changing the
-  setting; disclosures with a drawn chevron; checkboxes in 44 px rows.
+  `aria-valuetext`); fields 40 px (44 px and 16 px text on touch), selects included: they
+  drop the native appearance and draw the disclosure chevron, since WebKit otherwise keeps
+  a 21-23 px pop-up; swatches with an offset active ring; segmented radio groups with
+  arrow keys and one tab stop (`radio-keys.ts`), which falls to the first offered option
+  when the chosen one is not offered (a restored export format this browser can't encode)
+  without changing the setting; disclosures with a drawn chevron; checkboxes in 44 px
+  rows.
 - **Dialogs** (`editor-dialog.tsx`, Radix): title, description, 44 px close, internal
   scroll, Escape closes the innermost layer first (guide popovers before the dialog),
   focus returns to the opener. Secondary action before primary; confirmations that fetch
@@ -163,9 +170,11 @@ cubic-bezier(0.32, 0.72, 0, 1). CSS only; no animation library.
 ## 7. Accessibility
 
 WCAG 2.2 AA target: visible 2 px accent focus rings, 44 px touch targets, named icon
-controls, pressed/checked/expanded states exposed, radio groups and menus on the APG key
-maps, dialogs trapping and returning focus, Escape layering, shortcuts suppressed while
-typing, Space peek never stealing a focused button's activation, one polite status per
+controls, names that contain the label a control shows (the zoom button is "100%, fit to
+view"; a select wrapped in its label still takes an `aria-label`, or the chosen option
+joins its name), pressed/checked/expanded states exposed, radio groups and menus on the
+APG key maps, dialogs trapping and returning focus, Escape layering, shortcuts suppressed
+while typing, Space peek never stealing a focused button's activation, one polite status per
 update (no announcement per progress tick), no colour-only status, 16 px editable text on
 touch, pinch zoom kept, no horizontal page overflow at 320 px, text that survives 200 %.
 

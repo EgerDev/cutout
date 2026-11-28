@@ -1,6 +1,38 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { fixPublicAssetEncodings, rewriteManifestFilePaths } from "./build-fixups.mjs";
+import { gzipSync } from "node:zlib";
+import {
+  fixPublicAssetEncodings,
+  normalizeTransportGzip,
+  rewriteManifestFilePaths,
+} from "./build-fixups.mjs";
+
+test("release gzip changes only the generated variant's OS byte", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cutout-gzip-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, "source");
+  const out = join(root, "out");
+  mkdirSync(source);
+  mkdirSync(join(out, ".well-known"), { recursive: true });
+  const archive = gzipSync("archive");
+  archive[9] = 3;
+  writeFileSync(join(source, "source.tar.gz"), archive);
+  writeFileSync(join(out, "source.tar.gz"), archive);
+  writeFileSync(join(out, "source.tar"), "archive");
+  writeFileSync(join(out, "standalone.gz"), archive);
+  writeFileSync(join(out, ".well-known", "data"), "archive");
+  const variant = join(out, ".well-known", "data.gz");
+  writeFileSync(variant, archive);
+  normalizeTransportGzip(out, source);
+  const expected = Buffer.from(archive);
+  expected[9] = 255;
+  assert.deepEqual(readFileSync(variant), expected);
+  assert.deepEqual(readFileSync(join(out, "source.tar.gz")), archive);
+  assert.deepEqual(readFileSync(join(out, "standalone.gz")), archive);
+});
 
 const asset = (type, encoding) => ({ type, ...(encoding ? { encoding } : {}) });
 

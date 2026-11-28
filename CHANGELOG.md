@@ -13,7 +13,7 @@ First public release.
 - Background removal in the browser (BiRefNet lite, or ISNet on low-memory devices without
   WebGPU), with a colour-key path for flat art.
 - Brush, subject pieces, colour edits, backgrounds, shadows, framing
-  presets, enhance (2× and 4×), history.
+  presets, history.
 - Exports to PNG, JPEG, WebP, BMP, AVIF and HEIC (where the browser can encode them) and
   SVG for flat art; ZIP batches, contact sheets and sprite sheets.
 - Optional saved workspace in the browser.
@@ -31,6 +31,8 @@ First public release.
   loading states, and motion that respects reduced-motion settings.
 - Complete source SBOM includes the server build graph; Nitro's optional cache peer
   now resolves without invalid dependency entries.
+- Wide expand/contract edits now use a sliding window. Transparent pixels are
+  cleared in a single pass. Output pixels match the previous implementation.
 
 ### Fixed
 
@@ -55,6 +57,14 @@ First public release.
   (e.g. under chair legs and caster wheels): partial-alpha pixels that are a
   near-uniform darkening of the local backdrop in a flat area are attenuated.
   Scans and flat art are unaffected.
+- “Download original, cleaned” no longer refuses JPEGs that carry data after the image
+  (HDR gain maps, depth maps and motion clips from phone cameras): that trailer is removed
+  with the metadata, and the result is still verified before anything is saved. A notice
+  says when a second picture or a clip was removed this way.
+- Launch links (`?src=`) accept images served as `application/octet-stream` or
+  `binary/octet-stream`, as object storage does; the file is still typed from its bytes.
+- Selecting the image that is already open keeps its Info details, so the cleaned-original
+  download stays available.
 
 ### Security
 
@@ -67,3 +77,6 @@ First public release.
 - The server sends a Content-Security-Policy and answers unsupported methods with 405.
 
 - Description-based selection is unavailable pending confirmation of model-weight permissions.
+- Enhance (Swin2SR 2× and 4×) is withdrawn: the pinned Xenova conversions state no licence of
+  their own. Nothing downloads, prepares, mirrors or runs them; their notices and pins remain
+  as provenance, earlier cached files can still be cleared, and export resizing stays local.

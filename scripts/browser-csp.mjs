@@ -5,11 +5,14 @@ import { launchFirefox } from "./firefox.mjs";
 import { launchChrome } from "./chrome.mjs";
 import { appCandidates } from "./app-url.mjs";
 import { requireCutout } from "./require-server.mjs";
+import { ENHANCE_OFFERED, ENHANCE_WITHDRAWN_MESSAGE } from "../src/lib/model-notices.ts";
 
 /**
  * The enforced Content-Security-Policy must not break the product: every page, a
  * sample removal, a HEIC decode (heic-to's blob: worker), enhance ×2 and depth-aware
- * blur run with zero `securitypolicyviolation` events, in Chromium and Firefox.
+ * blur run with zero `securitypolicyviolation` events, in Chromium and Firefox. While
+ * Swin2SR is withdrawn (model-notices.ts), the enhance stage instead proves that a direct
+ * enhance call refuses and that no page, worker or stage ever requests a Swin2SR file.
  * Needs a production build (dev sends no CSP): `npm run build && npm start`, then
  * APP_URL=http://127.0.0.1:<port>/ node --test scripts/browser-csp.mjs
  * First run downloads every model from Hugging Face (several hundred MB per browser).
@@ -43,12 +46,17 @@ for (const [name, launch] of [
         // A fresh context has empty caches, so each model family's first load must be a
         // real .onnx response — count them instead of trusting a settled state alone.
         const fetched = { removal: 0, enhance: 0 };
+        /** Every Swin2SR request any page or worker makes, answered or not. */
+        const swinRequests = [];
         const record = (source) => (message) => {
           const text = message.text();
           if (/\[csp-violation\]|Content[- ]Security[- ]Policy/i.test(text))
             violations.push(`${source}: ${text}`);
         };
         const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        context.on("request", (request) => {
+          if (/swin2sr/i.test(request.url())) swinRequests.push(request.url());
+        });
         // Bound event/locator waits. Evaluate still awaits returned promises without
         // this deadline, so Enhance below is scheduled before a bounded state wait.
         context.setDefaultTimeout(MODEL_WAIT);
@@ -200,10 +208,26 @@ for (const [name, launch] of [
         });
         await done(page, "csp-control.png");
 
+        // Withdrawn: a direct call (no UI offers it) refuses at once and starts nothing.
+        if (!ENHANCE_OFFERED) {
+          const refused = await page.evaluate(async () => {
+            const store = window.__cutoutTest.useWorkspace;
+            await store.getState().enhanceActive({ scale: 2 });
+            const s = store.getState();
+            const item = s.items.find((i) => i.id === s.activeId);
+            return { error: s.errorMessage, enhancing: s.enhancing, enhanced: item?.enhanced };
+          });
+          assert.deepEqual(refused, {
+            error: ENHANCE_WITHDRAWN_MESSAGE,
+            enhancing: null,
+            enhanced: undefined,
+          });
+          assert.equal(await page.getByRole("button", { name: "Enhance", exact: true }).count(), 0);
+        }
         // Enhancing is set synchronously, so each wait starts while the run is in flight.
         // The evaluate must not return enhanceActive's promise: page.evaluate would await
         // the whole run with no deadline of its own, outside MODEL_WAIT.
-        for (let round = 0; round < 2; round++) {
+        for (let round = 0; ENHANCE_OFFERED && round < 2; round++) {
           await page.evaluate(() => {
             void window.__cutoutTest.useWorkspace.getState().enhanceActive({ scale: 2 });
           });
@@ -218,7 +242,7 @@ for (const [name, launch] of [
             { timeout: MODEL_WAIT, polling: 500 },
           );
         }
-        assert.ok(fetched.enhance > 0, "no Swin2SR .onnx response was seen");
+        if (ENHANCE_OFFERED) assert.ok(fetched.enhance > 0, "no Swin2SR .onnx response was seen");
         providerMap.B = await readProviders(page);
         await page.close();
 
@@ -256,7 +280,8 @@ for (const [name, launch] of [
         providerMap.C = await readProviders(page);
         await page.close();
 
-        t.diagnostic(JSON.stringify({ browser: name, ...providerMap, fetched }));
+        t.diagnostic(JSON.stringify({ browser: name, ...providerMap, fetched, swinRequests }));
+        if (!ENHANCE_OFFERED) assert.deepEqual(swinRequests, [], "a withdrawn model was requested");
         assert.deepEqual(unexpectedDialogs, [], "no unexpected dialogs");
         assert.deepEqual(errors, [], "no uncaught page errors");
         assert.deepEqual(violations, [], "no Content-Security-Policy violations");

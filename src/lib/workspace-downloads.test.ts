@@ -28,6 +28,7 @@ test("download/copy/share preserve safe export refusals without saved state (p1-
     shares = 0,
     copies = 0;
   let saveViaShare = false;
+  let noticeError: unknown;
   const settings: WorkspaceState["settings"][string] = {
     ...defaults,
     exportFormat: "heic",
@@ -44,6 +45,10 @@ test("download/copy/share preserve safe export refusals without saved state (p1-
       return { blob: new Blob(["healthy"]), metTarget: true };
     },
     client: () => ({ saveViaShare }),
+    notice: async () => {
+      if (noticeError) throw noticeError;
+      return null;
+    },
     download: () => {
       downloads++;
       return true;
@@ -76,7 +81,7 @@ test("download/copy/share preserve safe export refusals without saved state (p1-
     "./files":
       "export const beginSavePicker=()=>null,canShareFiles=()=>true,downloadBlob=globalThis.downloadTest.download,shareBlob=globalThis.downloadTest.share,resultFilename=()=> 'test.heic',isSaveAbort=e=>e?.name==='AbortError',writeToSaveHandle=async()=>{}",
     "./metadata-client":
-      "export const stripExportMetadata=async b=>b,stripOriginalMetadata=async b=>b,cleanedFilename=()=>'',downscaleNotice=async()=>null",
+      "export const stripExportMetadata=async b=>b,stripOriginalMetadata=async b=>b,cleanedFilename=()=>'',cleanedNotice=()=>globalThis.downloadTest.notice()",
   };
   const hook = registerHooks({
     resolve(specifier, context, next) {
@@ -144,6 +149,18 @@ test("download/copy/share preserve safe export refusals without saved state (p1-
   assert.equal(downloads, 1);
   assert.equal(state.saved, false);
   assert.equal(unsaved(), true, "saving the original does not save the cutout");
+  // The notice is read after the file is saved: failing to read it is not a failed save.
+  noticeError = new Error("the original can no longer be read");
+  await actions.downloadOriginal();
+  assert.equal(downloads, 2);
+  assert.equal(state.errorMessage, null);
+  noticeError = undefined;
+  const pendingOriginal = actions.downloadOriginal();
+  runtime.job++;
+  state.errorMessage = "new workspace";
+  await pendingOriginal;
+  assert.equal(downloads, 2, "replacing the workspace cancels the pending original download");
+  assert.equal(state.errorMessage, "new workspace");
   downloads = 0;
   runtime.runAbort.abort();
   state.errorMessage = null;

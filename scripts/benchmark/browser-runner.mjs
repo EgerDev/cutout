@@ -234,6 +234,7 @@ async function captureResult(page, fixture, timeoutMs, saveOutput, expectedSha25
         removalMode: state.removalMode,
         provider: item.provider,
         method: item.method,
+        model: item.model ?? null,
         width: item.width,
         height: item.height,
         diagnostics: item.diagnostics ?? null,
@@ -287,6 +288,7 @@ export async function runVariantBlock(options) {
   try {
     if (options.qualityCapture) await observeQualityRoute(context);
     cdp = await context.newCDPSession(page);
+    await cdp.send("Performance.enable");
     telemetry = await observeNetwork(cdp, () => activeFixture);
     await page.goto(new URL("/?e2e", options.url).href, {
       waitUntil: "networkidle",
@@ -383,6 +385,7 @@ export async function runVariantBlock(options) {
         actualProvider: result.provider,
         method: result.method,
         dimensions: [result.width, result.height],
+        model: result.model,
         stages: result.stages,
         diagnostics: result.diagnostics,
         removalNote: result.removalNote,

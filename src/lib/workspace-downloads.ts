@@ -15,7 +15,7 @@ import {
 import { formatExtension, previewBackground } from "./formats";
 import {
   cleanedFilename,
-  downscaleNotice,
+  cleanedNotice,
   stripExportMetadata,
   stripOriginalMetadata,
 } from "./metadata-client";
@@ -269,18 +269,29 @@ export function downloadActions(
         set({ errorMessage: messageFor("download") });
         return;
       }
+      const generation = runtime.job;
+      const sourcePresent = () =>
+        generation === runtime.job &&
+        get().items.find((entry) => entry.id === item.id)?.source === item.source;
+      const current = () => get().activeId === item.id && sourcePresent();
       try {
         // Never falls back to the source: a failed clean saves nothing and says why.
         const blob = await stripOriginalMetadata(item.source);
+        if (!sourcePresent()) return;
         if (!downloadBlob(blob, cleanedFilename(item.name, blob.type))) {
-          set({ errorMessage: messageFor("download") });
+          if (current()) set({ errorMessage: messageFor("download") });
           return;
         }
+        if (!current()) return;
         set({ errorMessage: null });
-        const notice = await downscaleNotice(item.source, blob);
-        if (notice) set({ errorMessage: notice });
+        // The file is saved by now: a notice that cannot be read is not a failed save.
+        const notice = await cleanedNotice(item.source, blob).catch(() => null);
+        if (notice && current()) set({ errorMessage: notice });
       } catch (error) {
-        set({ errorMessage: error instanceof CutoutError ? error.message : messageFor("export") });
+        if (current())
+          set({
+            errorMessage: error instanceof CutoutError ? error.message : messageFor("export"),
+          });
       }
     },
   };

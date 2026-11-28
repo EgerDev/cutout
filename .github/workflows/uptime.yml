@@ -30,17 +30,19 @@ jobs:
           curl --fail --silent --show-error --max-time 20 "$SITE_URL/healthz"
           curl --fail --silent --show-error --max-time 20 "$SITE_URL/version.json"
           curl --fail --silent --show-error --max-time 20 --output /dev/null "$SITE_URL/"
-      - name: Every pinned model still resolves
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Enabled models resolve on the deployment's host
         run: |
-          host="${MODEL_HOST%/}"
-          # id and revision pairs from the one list the app and notices use.
-          grep -oE 'id: "[^"]+"|revision: "[0-9a-f]{40}"' src/lib/model-notices.ts |
-            sed -E 's/^(id|revision): "(.*)"$/\2/' | paste - - |
-            while read -r id revision; do
-              curl --fail --silent --show-error --head --location --max-time 20 \
-                --output /dev/null "$host/$id/resolve/$revision/config.json" ||
-                { echo "::error::$id@$revision is not reachable at $host"; exit 1; }
-            done
+          node --input-type=module <<'JS'
+          import { MIRRORED } from "./scripts/mirror-models.mjs";
+          for (const { id, revision } of MIRRORED) {
+            const url = new URL(id + "/resolve/" + revision + "/config.json", process.env.MODEL_HOST.replace(/\/?$/, "/"));
+            const response = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(20_000) });
+            if (!response.ok) throw new Error(id + " returned HTTP " + response.status);
+          }
+          JS
       - name: The certificate is valid for 14 more days
         run: |
           domain="${SITE_URL#https://}"

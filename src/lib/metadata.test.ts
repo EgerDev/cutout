@@ -95,6 +95,37 @@ test("JPEG cleaning walks stuffed bytes, restarts, inter-scan tables and COM wit
   assert.deepEqual(output, clean);
 });
 
+test("a JPEG's trailer after EOI is cut off with whatever it holds", async () => {
+  // Phones append a gain map, depth map or motion clip after the image (MPF, Ultra HDR,
+  // Motion Photos, Samsung's trailer), each able to carry its own EXIF. Cleaning refused them all.
+  const { stripJpegMetadata } = await import("./metadata.ts");
+  const plain = stripJpegMetadata(gpsJpeg);
+  const input = Buffer.concat([gpsJpeg, gpsJpeg, Buffer.from("MotionPhoto_Data")]);
+  assert.equal(
+    hasEmbeddedMetadata(Buffer.concat([plain, gpsJpeg])),
+    true,
+    "bytes after EOI never count as clean",
+  );
+  const cleaned = new Uint8Array(
+    await (await stripOriginalMetadata(new Blob([input]))).arrayBuffer(),
+  );
+  assert.deepEqual(cleaned, plain, "the image alone, as if it never had a trailer");
+});
+
+test("a cleaned JPEG that lost a second picture or a clip says so", async () => {
+  const { cleanedNotice } = await import("./metadata.ts");
+  const cleaned = new Blob([gpsJpeg], { type: "image/jpeg" });
+  const notice = (...trailer: Uint8Array<ArrayBuffer>[]) =>
+    cleanedNotice(new Blob([gpsJpeg, ...trailer]), cleaned);
+  // A gain or depth map is a second JPEG; a motion photo's clip is an MP4.
+  assert.match((await notice(gpsJpeg)) ?? "", /HDR, depth or motion data/);
+  assert.match((await notice(Buffer.from("\0\0\0\x18ftypmp42", "latin1"))) ?? "", /removed too/);
+  // A vendor's metadata block is what cleaning is for: nothing to report.
+  assert.equal(await notice(Buffer.from("SEFT vendor block")), null);
+  assert.equal(await notice(), null);
+  assert.equal(await cleanedNotice(new Blob(["not an image"]), cleaned), null);
+});
+
 const arrayBufferOf = (bytes: Uint8Array) =>
   bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 

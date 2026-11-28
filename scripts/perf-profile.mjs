@@ -5,6 +5,7 @@
 import { chromium } from "playwright";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ENHANCE_OFFERED } from "../src/lib/model-notices.ts";
 const url = process.env.APP_URL ?? "http://127.0.0.1:8082";
 // A persistent profile keeps the model weights cached between runs.
 const profileDir = process.env.PERF_PROFILE_DIR ?? join(tmpdir(), "cutout-perf-profile");
@@ -215,8 +216,10 @@ await act("background chips", async () => {
   }
   await page.waitForFunction(() => !window.__cutoutTest.useWorkspace.getState().previewBusy);
 });
-await act("close Adjust, open Enhance", async () => {
+// Enhance has no tool while its Swin2SR models are withdrawn (model-notices.ts).
+await act(ENHANCE_OFFERED ? "close Adjust, open Enhance" : "close Adjust", async () => {
   await page.getByRole("button", { name: "Close adjust", exact: true }).click();
+  if (!ENHANCE_OFFERED) return;
   await page.getByRole("button", { name: "Enhance", exact: true }).click();
   await page.getByRole("dialog").waitFor();
   await page.keyboard.press("Escape");

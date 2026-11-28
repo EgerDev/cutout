@@ -1,0 +1,20 @@
+# Cutout 0.1.0 acceptance
+
+**Conditional go for a local release candidate. Hold public publication.** The candidate is a weight-free source archive, prebuilt Node server and two Linux OCI platform images. Its build manifest names the exact Git commit, source archive, output archive and two CycloneDX inventories. The checksum file and OCI index digest identify the deliverables. The technical decision applies only to artifacts with a successful rehearsal for that commit.
+
+| Area                  | Acceptance evidence and limits                                                                                                                                                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Removal               | BiRefNet Lite on native Apple WebGPU, ISNet on real WASM and color-key processing were exercised. Glass, faint subjects and fine filaments can need manual refinement. Compare and Brush remain available. [Quality](QUALITY_BENCHMARKS.md)                                                                                     |
+| Resources and privacy | Timings and model traffic were measured on one M4. Repeat, Stop, Retry and reset were exercised. Fresh offline startup requires a reachable app server. [Performance](PERFORMANCE.md)                                                                                                                                           |
+| Editing and export    | The browser suites cover file, drop, paste and consented URL workflows, editing, session recovery, metadata removal, capability-gated formats and batch outputs. Phone landscape canvases and WebKit controls received specific fixes. [Product audit](PRODUCT_AUDIT.md) · [Progress](PROGRESS.md)                              |
+| Licensing             | Original Cutout code is MIT. Historical Apache grants, BG0 attribution, upstream notices and codec/metadata sources are retained. The pinned decoder rebuild matched. Swin2SR stays withdrawn. Commercial training-data questions for removal weights remain disclosed for mirror operators. [Provenance](../provenance.md)     |
+| Platforms             | Mac and Linux results have distinct scopes. Hosted baseline logs contain Linux WPE omissions. Physical mobile, current native Windows and spoken screen-reader output remain unverified. [Compatibility](COMPATIBILITY.md) · [Linux results](LINUX_VERIFICATION.md)                                                             |
+| Distribution          | Build twice from the clean source archive, verify every packaged file against its inventory, boot the extracted server and both OCI platforms, then rehearse rollback. The local evidence directory retains the commands’ exit statuses, checksums, Git identity and release notes. [Rehearsal procedure](RELEASE_CHECKLIST.md) |
+
+## Conditions for publication
+
+1. Require a successful CI run on the commit to be tagged, including strict Linux browser coverage. Treat a renderer crash or missing required browser run as an open gate. A historical green Actions badge does not satisfy this condition.
+2. Verify the unmodified candidate's checksum manifest and immutable image digest. A change to the commit or build-time site configuration requires a new rehearsal.
+3. Obtain the owner's explicit authorization before tagging or publishing. Registry promotion and GitHub OIDC attestations can be verified only after the authorized workflow runs. For a hosted launch, verify public DNS, TLS, headers, operator configuration and an actual removal on the intended domain.
+
+No public image, model mirror, site deployment, tag or release was created during this local rehearsal.

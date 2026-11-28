@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DEPTH_MODEL, DEPTH_REVISION } from "./depth-model-spec.ts";
 import { REMOVAL_MODELS, REMOVAL_MODEL_SHA256 } from "./removal-model-specs.ts";
 import {
   RemovalModelIntegrityError,
   isRemovalModelIntegrityError,
+  modelFileHashes,
   removalModelCache,
   verifyRemovalModelBytes,
 } from "./removal-model-integrity.ts";
@@ -61,6 +63,27 @@ test("an unpinned file or changed revision cannot silently load", async () => {
     RemovalModelIntegrityError,
   );
   await verifyRemovalModelBytes("other/model", "config.json", "main", config);
+});
+
+test("depth config and all three runtime precisions require pinned bytes before use", async () => {
+  const files = [
+    "config.json",
+    "preprocessor_config.json",
+    "onnx/model.onnx",
+    "onnx/model_fp16.onnx",
+    "onnx/model_quantized.onnx",
+  ];
+  for (const file of files) {
+    assert.match(modelFileHashes(DEPTH_MODEL, DEPTH_REVISION)![file], /^[a-f0-9]{64}$/);
+    await assert.rejects(
+      verifyRemovalModelBytes(DEPTH_MODEL, file, DEPTH_REVISION, config),
+      RemovalModelIntegrityError,
+    );
+  }
+  await assert.rejects(
+    verifyRemovalModelBytes(DEPTH_MODEL, "config.json", "main", config),
+    RemovalModelIntegrityError,
+  );
 });
 
 test("without WebCrypto: an insecure origin skips the pin, any other context fails typed", async (t) => {

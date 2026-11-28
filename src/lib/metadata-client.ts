@@ -19,9 +19,9 @@ export async function stripOriginalMetadata(blob: Blob): Promise<Blob> {
   return module.stripOriginalMetadata(blob);
 }
 
-export async function downscaleNotice(original: Blob, cleaned: Blob): Promise<string | null> {
+export async function cleanedNotice(original: Blob, cleaned: Blob): Promise<string | null> {
   const module = await import("./metadata.ts");
-  return module.downscaleNotice(original, cleaned);
+  return module.cleanedNotice(original, cleaned);
 }
 
 export async function stripExportMetadata(blob: Blob): Promise<Blob> {

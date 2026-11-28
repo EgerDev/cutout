@@ -34,7 +34,7 @@ const lf = (text) => text.replace(/\r\n?/g, "\n").trimEnd();
  * rollup, sharp) that are neither bundled for browsers nor the same on every
  * machine.
  */
-function productionPackages(lock) {
+export function productionPackages(lock) {
   const packages = lock.packages;
   const seen = new Set();
   const resolve = (from, name) => {
@@ -82,7 +82,15 @@ function packageSection(path, entry) {
   const lines = [RULE, `${name} ${manifest.version}`, `License: ${licence}`];
   if (repo) lines.push(`Source: ${repo.replace(/^git\+/, "")}`);
   lines.push("");
-  if (files.length === 0)
+  if (name === "react-remove-scroll-bar" && manifest.version === "2.3.8")
+    lines.push(
+      "Upstream licence, commit 7301c160fda44cb8cf2b9fdfde61efad35736196:",
+      lf(readFileSync(join(ROOT, "scripts/data/react-remove-scroll-bar-LICENSE.txt"), "utf8")),
+      "",
+    );
+  else if (name === "guid-typescript" && manifest.version === "1.0.9")
+    lines.push(lf(readFileSync(join(ROOT, "scripts/data/guid-typescript-ISC.txt"), "utf8")), "");
+  else if (files.length === 0)
     lines.push(`(The package ships no licence file; it declares ${licence}.)`, "");
   for (const file of files)
     lines.push(`--- ${file} ---`, lf(readFileSync(join(dir, file), "utf8")), "");
@@ -108,7 +116,7 @@ function modelSection() {
     "first needs them, and caches them locally.",
     "",
   ];
-  for (const model of MODEL_NOTICES) {
+  const entry = (model) => {
     lines.push(
       model.id,
       `  Revision: ${model.revision}`,
@@ -118,7 +126,18 @@ function modelSection() {
       `  ${modelUrl(model.id)}`,
     );
     if (model.note) lines.push(`  Note: ${model.note}`);
+    if (model.withdrawn) lines.push(`  Status: ${model.withdrawn}`);
     lines.push("");
+  };
+  for (const model of MODEL_NOTICES) if (!model.withdrawn) entry(model);
+  const withdrawn = MODEL_NOTICES.filter((model) => model.withdrawn);
+  if (withdrawn.length) {
+    lines.push(
+      "Withdrawn models: not downloaded, prepared or run by this version. They stay",
+      "listed, at the revision earlier versions fetched, as a record of provenance.",
+      "",
+    );
+    for (const model of withdrawn) entry(model);
   }
   return lines.join("\n");
 }

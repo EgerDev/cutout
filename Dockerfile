@@ -2,9 +2,10 @@
 # Base images are pinned by digest (tag kept for readability); Dependabot bumps them.
 # The build stage runs on the builder's own platform: .output is plain JavaScript, so one
 # build serves amd64 and arm64 images without emulating the other architecture.
+ARG APP_STAGE=build
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY scripts/patch-dependencies.mjs ./scripts/patch-dependencies.mjs
 # The build needs no dependency install scripts: onnxruntime-node's downloads ~340 MB
 # of CUDA libraries and sharp's checks a binary; the server loads neither. Only the
@@ -26,7 +27,13 @@ ARG VITE_SITE_CONTACT=""
 # plain npm build when optional operator details are omitted.
 RUN if [ -z "$VITE_SITE_OPERATOR" ]; then unset VITE_SITE_OPERATOR; fi; \
     if [ -z "$VITE_SITE_CONTACT" ]; then unset VITE_SITE_CONTACT; fi; \
-    npm run build
+    npm run build && cp LICENSE NOTICE .output/
+
+# Release builds use a context extracted from the verified prebuilt archive.
+FROM scratch AS packaged
+COPY .output /app/.output
+
+FROM ${APP_STAGE} AS payload
 
 # .output is plain JavaScript (no native modules), so the runtime needs no glibc.
 FROM node:24-alpine@sha256:ebfe2f90462722a7a4de65e91990e97fe0d401c70e0e762c5b53302f905ec1c1 AS runtime
@@ -35,7 +42,7 @@ FROM node:24-alpine@sha256:ebfe2f90462722a7a4de65e91990e97fe0d401c70e0e762c5b533
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 NODE_OPTIONS=--max-old-space-size=192
 WORKDIR /app
 # Owned by root: the node user can read the app but not modify it.
-COPY --from=build /app/.output ./.output
+COPY --from=payload /app/.output ./.output
 USER node
 EXPOSE 3000
 # BusyBox wget: the probe costs a tiny process instead of a second Node runtime.

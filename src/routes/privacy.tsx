@@ -8,7 +8,7 @@ export const Route = createFileRoute("/privacy")({
   head: () =>
     docHead(
       "Privacy",
-      "What Cutout does with your images, what this site's server and Hugging Face can see when you use it, and what is stored in your browser.",
+      "What Cutout does with your images, what this site's server and the model host can see when you use it, and what is stored in your browser.",
     ),
   component: Privacy,
 });
@@ -23,7 +23,7 @@ function Privacy() {
   return (
     <DocPage
       title="Privacy"
-      subtitle="What happens to your images, which servers see what when you use Cutout, and what stays in your browser. Effective 23 September 2026."
+      subtitle="What happens to your images, which servers see what when you use Cutout, and what stays in your browser. Effective 27 November 2026."
     >
       <DocSection title="Your images">
         <p>
@@ -40,31 +40,30 @@ function Privacy() {
 
       <DocSection title="What this site's server records">
         <p>
-          Like most websites, the web server writes a line to an access log for every page and file
-          your browser requests. Each line contains your IP address, the time, the full address
-          requested (including anything after the <code>?</code>, such as a <code>?src=</code> image
-          link or a <code>name=</code> file name), and request headers such as your browser&apos;s
-          user agent, language and the page you came from. It never contains your images.
+          Your browser requests the app from this site. A launch link can include a source image
+          address or file name in its query string, which this site's host receives even before you
+          choose whether to open the image.
         </p>
         <p>
-          The log is used to run the site and to investigate faults and abuse. It is not combined
-          with other data or shared. Old entries are deleted by size, not by date: the server keeps
-          at most about 30 MB of log (three files of 10 MB), and the oldest file is discarded when a
-          new one starts. How long an entry survives therefore depends on how busy the site is.
+          Cutout's default server configuration leaves request access logs off. A hosting provider,
+          proxy or CDN may record requests, and operational errors can appear in server logs.
+          Contact the site operator for its logging and retention practices.
         </p>
       </DocSection>
 
       <DocSection title="Other services your browser contacts">
         <p>
-          <strong>Hugging Face (model downloads).</strong> The first time you remove a background,
-          enhance or blur by depth, or when you download a model ahead of time under{" "}
-          <em>On-device models</em>, your browser fetches that model&apos;s files from Hugging Face
-          (huggingface.co and its content delivery network), operated by Hugging Face, Inc. in the
-          United States. Like any web request, this gives Hugging Face your IP address, your
-          browser&apos;s user agent and the address of this site. It does not include your images.
-          The files are then kept in your browser, so later uses normally do not contact Hugging
-          Face again. See{" "}
-          <A href="https://huggingface.co/privacy">Hugging Face&apos;s privacy policy</A>.
+          <strong>Model downloads.</strong> When you first use a model or download it ahead of time,
+          your browser requests its files from{" "}
+          {import.meta.env.VITE_MODEL_HOST ? (
+            <strong>{new URL(import.meta.env.VITE_MODEL_HOST).host}</strong>
+          ) : (
+            <A href="https://huggingface.co/privacy">
+              Hugging Face and its content delivery network
+            </A>
+          )}
+          . The host receives connection information such as your IP address and browser type. Your
+          photo stays on this device. Your browser normally reuses the cached model files.
         </p>
         <p>
           <strong>Image links.</strong> A link to Cutout can name an image on another website with{" "}
@@ -104,7 +103,8 @@ function Privacy() {
           </li>
           <li>
             <strong>Enhance timings</strong> (<code>cutout.enhance.tileMs</code> in local storage):
-            how long enhancing took on this device, used to estimate the next run.
+            how long enhancing took on this device. Only earlier versions, which offered Enhance,
+            wrote it; this version removes it when you clear local workspace data.
           </li>
           <li>
             <strong>A WebGPU note</strong> (<code>cutout:removal-webgpu-failure:v1</code> in local

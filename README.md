@@ -8,6 +8,8 @@ profile picture, and export it. Images are not uploaded; the server only serves 
 The [release status](docs/release-status.md) records verified platforms, known limits
 and remaining release decisions. No version has been released yet.
 
+![Cutout comparing the original tabby photograph with its transparent cutout in the editor](docs/editor-compare.png)
+
 ## Features
 
 - Background removal with BiRefNet lite (ISNet on low-memory devices without WebGPU),
@@ -15,16 +17,19 @@ and remaining release decisions. No version has been released yet.
 - Refining: brush, click to keep or remove pieces, box re-cut,
   edge clean-up, colour recolour and knock-out.
 - Backgrounds (transparent, colour, gradient, blur, depth-aware blur, your own image),
-  shadows, framing presets, enhance (2× and 4×), 40-step history.
-- Opens PNG, JPEG, WebP, AVIF, GIF, BMP, HEIC/HEIF, TIFF, SVG, PDF (embedded image), DXF,
+  shadows, framing presets, 40-step history. Enhance (Swin2SR 2× and 4×) is withdrawn while
+  the licence of its converted models is unconfirmed (see `docs/provenance.md`).
+- Opens PNG, JPEG, WebP, AVIF, GIF (first frame), BMP, HEIC/HEIF, TIFF, SVG, PDF (embedded image), DXF,
   DWG and SketchUp (embedded preview). TIFF files are limited to 50 MB.
-- Exports PNG, JPEG, WebP and BMP; AVIF and HEIC where the browser can encode them; SVG for
+- Exports PNG, JPEG and BMP, plus WebP, AVIF and HEIC where the browser can encode them. SVG for
   flat art; ZIP batches, contact sheets and sprite sheets. Optional removal of metadata.
 - Optional saved workspace in the browser.
 
+Transparent glass, very fine strands and low-contrast subjects can need hand refinement. Compare the result with the original and use Brush → Restore for missing detail. The [quality measurements](docs/release/QUALITY_BENCHMARKS.md) describe the tested cases.
+
 ## Supported browsers
 
-Current Chrome or Edge, Firefox, and Safari 16.4 or later (iOS/iPadOS 16.4 or later).
+Cutout targets current Chrome, Edge and Firefox, and Safari 16.4 or later on macOS, iOS and iPadOS. The [compatibility report](docs/release/COMPATIBILITY.md) lists the browser versions and hardware exercised for this candidate.
 Browsers without OffscreenCanvas, WebAssembly, `createImageBitmap` or Web Workers get a
 notice instead of the app. The first background removal downloads about 90–192 MB of model
 files from Hugging Face, depending on the device; they are cached for later visits.
@@ -49,7 +54,10 @@ Or with Docker: `docker run --rm -p 127.0.0.1:3000:3000 ghcr.io/egerdev/cutout:<
 **From source** (Node.js 24 or 26; about 850 MB of dependencies and a minute to build):
 
 ```sh
-ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci   # the variable skips ~340 MB of CUDA libraries on Linux
+git clone https://github.com/EgerDev/cutout.git
+cd cutout
+npm ci --ignore-scripts
+node scripts/patch-dependencies.mjs
 npm run build
 HOST=127.0.0.1 npm start
 ```
@@ -74,7 +82,8 @@ Windows PowerShell set the address with `$env:HOST = "127.0.0.1"` before the com
 For development (hot reload on http://127.0.0.1:8080):
 
 ```sh
-npm ci
+npm ci --ignore-scripts
+node scripts/patch-dependencies.mjs
 npm run dev
 ```
 
@@ -87,6 +96,12 @@ For a busy public site, mirror the models with `VITE_MODEL_HOST` to avoid depend
 Face’s anonymous rate limits and plan for about 90–192 MB of model egress per new visitor.
 Cross-origin mirrors require CORS (`Access-Control-Allow-Origin`) and must return complete
 files with HTTP 200; CORP alone and Range/206-only delivery do not work.
+
+### Remove a local installation
+
+Export any images you want to keep. In the workspace menu choose **Delete saved workspace** or **Clear local workspace data**. Clear each downloaded model in **On-device models**, or use your browser's site-data settings to remove everything for this origin. Close the tab afterwards. Files that you downloaded to your computer are separate.
+
+Stop a local Node server with Ctrl+C, then remove its checkout or extracted directory. For Compose, `docker compose down` stops the services and keeps certificate volumes for a future restart. Once you have retired the deployment and backed up anything you need, `docker compose down --volumes` also removes those project volumes. A separately mounted model mirror can be removed from its host directory.
 
 ## Additional regression suites
 

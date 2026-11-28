@@ -7,11 +7,16 @@
  * The image is processed in fixed-size tiles: WebGPU compiles shaders per input
  * shape, so constant tiles compile once, and memory stays bounded. Tiles overlap
  * and are blended with a linear ramp so seams do not show.
+ *
+ * Withdrawn: both Swin2SR conversions are marked `withdrawn` in model-notices.ts (no
+ * licence stated at their pins), so every loader below refuses before it starts a
+ * worker, imports Transformers.js or makes a request. The pure tiling code stays tested.
  */
 // enhance-worker imports this module: keep its static imports worker-safe.
 import { CutoutError } from "./errors.ts";
 import { navigatorGpu, requestCompatibleAdapter } from "./gpu-compat.ts";
 import { idleModel, isPrepareTimeout, remainingPrepareMs, waitForIdle } from "./idle-model.ts";
+import { ENHANCE_WITHDRAWN_MESSAGE, offersModel } from "./model-notices.ts";
 
 export type EnhanceScale = 2 | 4;
 
@@ -147,6 +152,11 @@ export function planEnhance(
     capped: shrink < 1,
     estimatedMs: tiles * estimateTileMs(scale),
   };
+}
+
+/** Refuses a withdrawn model (model-notices.ts) before any worker, import or request. */
+function assertOffered(model: string) {
+  if (!offersModel(model)) throw new CutoutError("unsupported", ENHANCE_WITHDRAWN_MESSAGE);
 }
 
 const ENHANCE_SCALE: EnhanceScale = 2;
@@ -627,6 +637,7 @@ export async function prepareUpscaler(
 ) {
   options.signal?.throwIfAborted();
   const { model } = ENHANCE_VARIANTS[scale];
+  assertOffered(model);
   await loadTileUpscaler(
     model,
     (p) => {
@@ -648,6 +659,7 @@ async function loadTileUpscaler(
   timeoutMs?: number,
 ): Promise<Upscaler> {
   signal?.throwIfAborted();
+  assertOffered(model);
   const started = Date.now();
   const inWorker = await loadWorkerUpscaler(model, onProgress, signal, timeoutMs);
   signal?.throwIfAborted();
@@ -700,6 +712,7 @@ async function loadTileUpscaler(
 /** Swin2SR through transformers.js: WebGPU fp32 when present, 8-bit WASM otherwise.
  *  Shared by the page and enhance-worker. */
 export async function loadPipeline(model: string, onFraction: (fraction: number) => void) {
+  assertOffered(model);
   const tf = (await import("./transformers.ts")).transformers();
   if (typeof caches !== "undefined") tf.env.useBrowserCache = true;
   const progress_callback = (event: { status?: string; progress?: number }) => {
@@ -774,6 +787,7 @@ export async function enhanceFile(
 }> {
   const scale = options.scale ?? ENHANCE_SCALE;
   const variant = ENHANCE_VARIANTS[scale];
+  assertOffered(variant.model);
   const report = options.onProgress ?? (() => undefined);
   const bitmap = await createImageBitmap(file);
   try {

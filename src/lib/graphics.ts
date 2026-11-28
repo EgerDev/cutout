@@ -1,6 +1,6 @@
 import { clampByte } from "./byte.ts";
 export { clampByte } from "./byte.ts";
-import { encodeCanvas, readPixels } from "./editor/canvas.ts";
+import { encodeCanvas, readAndCloseBitmap } from "./editor/canvas.ts";
 import { dilateSquare } from "./morphology.ts";
 
 export function opaqueFraction(data: Uint8ClampedArray) {
@@ -202,8 +202,7 @@ export async function cutoutGraphic(
   }
   const width = bitmap.width;
   const height = bitmap.height;
-  const read = readPixels(bitmap, width, height);
-  bitmap.close();
+  const read = readAndCloseBitmap(bitmap);
   if (!read) return null;
   const { canvas, context: ctx, image } = read;
   const backup = new Uint8ClampedArray(image.data);
@@ -349,8 +348,7 @@ export async function cutoutByFlood(
   }
   const width = bitmap.width;
   const height = bitmap.height;
-  const read = readPixels(bitmap, width, height);
-  bitmap.close();
+  const read = readAndCloseBitmap(bitmap);
   if (!read) return null;
   const { canvas, context: ctx, image } = read;
   floodPaper(image.data, width, height, sampleBorder(image.data, width, height), {

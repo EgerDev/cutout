@@ -37,35 +37,47 @@ export function canvas2d(
   if (!context) throw new Error("Canvas is unavailable. Try another browser.");
   return { canvas, context };
 }
-/**
- * Draws `source` at width x height on a fresh CPU-backed canvas and reads its pixels.
- * Null without a 2D context (canvas memory pressure on iOS) so callers keep their fallback.
- */
-export function readPixels(source: CanvasImageSource, width: number, height: number) {
+/** Takes ownership of the bitmap. A successful read transfers the canvas to the caller. */
+export function readAndCloseBitmap(
+  bitmap: ImageBitmap,
+  width = bitmap.width,
+  height = bitmap.height,
+) {
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) return null;
-  context.drawImage(source, 0, 0, width, height);
-  return { canvas, context, image: context.getImageData(0, 0, width, height) };
+  try {
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) {
+      canvas.width = canvas.height = 0;
+      return null;
+    }
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return { canvas, context, image: context.getImageData(0, 0, canvas.width, canvas.height) };
+  } catch (error) {
+    canvas.width = canvas.height = 0;
+    throw error;
+  } finally {
+    bitmap.close();
+  }
 }
+
 /** Draws the bitmap, closes it, and encodes a PNG; null when the canvas cannot be made or encoded. */
 export async function bitmapToPng(bitmap: ImageBitmap): Promise<Blob | null> {
   const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const context = canvas.getContext("2d");
-  context?.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  if (!context) return null;
   try {
-    return await encodeCanvas(canvas);
-  } catch {
-    return null;
+    try {
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.drawImage(bitmap, 0, 0);
+    } finally {
+      bitmap.close();
+    }
+    return await encodeCanvas(canvas).catch(() => null);
   } finally {
-    canvas.width = 0;
-    canvas.height = 0;
+    canvas.width = canvas.height = 0;
   }
 }
 export function encodeCanvas(

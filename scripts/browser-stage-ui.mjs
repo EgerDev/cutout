@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { devices } from "playwright";
 import { appCandidates, e2eUrl } from "./app-url.mjs";
+import { hasGraphicsAdapter, launchGraphicsChrome } from "./graphics-chrome.mjs";
 import { launchChrome } from "./chrome.mjs";
 import { requireCutout } from "./require-server.mjs";
+import { openEnhanceGate, refuseSwin2sr } from "./enhance-gate.mjs";
 
 const url = await requireCutout(appCandidates("http://127.0.0.1:8080/"));
 const BLUE = "#2f6fdf";
@@ -20,10 +22,20 @@ after(async () => {
   await browser?.close();
 });
 
-async function open(t, { width = 1280, height = 800, init, ...options } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, ...options });
+async function open(
+  t,
+  { width = 1280, height = 800, init, enhance, ...options } = {},
+  instance = browser,
+) {
+  const context = await instance.newContext({ viewport: { width, height }, ...options });
   t.after(() => context.close());
   if (init) await context.addInitScript(init);
+  // Swin2SR is withdrawn: only a test that asks reaches the dormant Enhance dialog.
+  if (enhance) {
+    await openEnhanceGate(context);
+    const swin2sr = await refuseSwin2sr(context);
+    t.after(() => assert.deepEqual(swin2sr, [], "a Swin2SR file was requested"));
+  }
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
   await page.goto(e2eUrl(url));
@@ -692,7 +704,7 @@ test("Choose subject fits the photo and offers zoom, undo, redo, show original a
     "Show original",
     "Apply",
     "Zoom out",
-    "Fit to view",
+    "100%, fit to view",
     "Zoom in",
   ])
     assert.ok(await dialog.getByRole("button", { name, exact: true }).count(), `${name} button`);
@@ -705,7 +717,7 @@ test("Choose subject fits the photo and offers zoom, undo, redo, show original a
 // A lazy() editor would render a Suspense fallback and show its dialog only after its chunk
 // arrives; bundled with the workspace, the dialog is in the DOM when the click returns.
 test("Brush, Subject, Enhance and Batch open on the click, not after a chunk loads", async (t) => {
-  const page = await open(t);
+  const page = await open(t, { enhance: true });
   await upload(page);
   for (const name of ["Brush", "Subject", "Enhance", "Batch (1)"]) {
     const immediate = await page.evaluate(
@@ -1116,8 +1128,10 @@ test("setExportSize keeps an established ratio and otherwise uses the photo's", 
 for (const failure of ["configure", "first-paint"]) {
   for (const fallback of ["webgl2", "2d"]) {
     test(`a WebGPU ${failure} failure mounts a fresh ${fallback} stage canvas`, async (t) => {
-      const page = await open(t);
-      if (!(await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter())))) {
+      const graphics = await launchGraphicsChrome();
+      t.after(() => graphics.close());
+      const page = await open(t, {}, graphics);
+      if (!(await hasGraphicsAdapter(page, t))) {
         t.skip("WebGPU is unavailable");
         return;
       }

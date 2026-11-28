@@ -85,7 +85,7 @@ A released image carries the `SITE_URL` it was built with (canonical links, shar
 
 ### Access logs
 
-Caddy writes an access log line for every request: client IP address, time, full URL including the query string, request headers such as User-Agent and Referer, status and size. Compose keeps at most three 10 MB log files per service and discards the oldest, so retention depends on traffic, not on a number of days. The site's Privacy page describes exactly this; if you change logging (format, fields, rotation, or journald with the systemd setup), update the Privacy page to match.
+The supplied Caddyfile leaves request access logging off. Caddy and Node can still emit operational errors, and an upstream CDN or reverse proxy can keep its own request logs. Launch URLs may carry a private source URL, a signed query or a file name. If you enable access logging, omit the request URI and Referer or redact their query strings before storage. Describe the resulting log fields and retention on the Privacy page. Compose rotates container logs at three 10 MB files per service.
 
 Use the production HTTPS domain on phones. A plain HTTP LAN IP is not a secure browser context, and clipboard/sharing APIs may be unavailable. This Compose configuration is for this public, local-processing tool.
 
@@ -95,13 +95,39 @@ Both services restart automatically and carry health checks (`docker compose ps`
 
 ## Node and systemd alternative
 
-Each release also has `cutout-<version>-output.tar.gz`: the built server and its required traced runtime files, with no dependency installation or build step. On the server, with Node 24 installed:
+The prebuilt archive contains the complete Node server, browser assets, MIT license, notices and corresponding third-party sources. For a fresh Linux installation, download the release files together and verify their provenance and bytes before extracting. Set `version` to the published version you selected.
 
 ```sh
-sudo mkdir -p /opt/cutout && sudo tar xzf cutout-<version>-output.tar.gz -C /opt/cutout
+set -eu
+version=0.1.0
+download=$(mktemp -d)
+gh release download "v$version" --repo EgerDev/cutout --dir "$download"
+cd "$download"
+gh attestation verify SHA256SUMS --repo EgerDev/cutout --source-ref "refs/tags/v$version" \
+  --signer-workflow EgerDev/cutout/.github/workflows/release.yml
+sha256sum -c SHA256SUMS
+commit=$(jq -er .commit "cutout-$version-build.json")
+slot="/opt/cutout/releases/$commit"
+sudo mkdir -p /opt/cutout/releases
+sudo mkdir "$slot"
+sudo tar --no-same-owner -xzf "cutout-$version-output.tar.gz" -C "$slot"
+sudo ln -s "$slot/.output" "/opt/cutout/.next-$commit"
+sudo mv -Tf "/opt/cutout/.next-$commit" /opt/cutout/.output
 ```
 
-then continue at "For a service" below. To build it yourself instead (on any machine with about 2 GB of RAM), install Node 24 and run:
+The systemd unit below starts `/opt/cutout/.output/server/index.mjs`. For an update, record the current target with `readlink -f /opt/cutout/.output`, install the candidate in a new slot, switch the link, then run `sudo systemctl restart cutout` and probe both endpoints. For rollback, set `previous` to the recorded target and run the following commands on Linux.
+
+```sh
+sudo ln -s "$previous" /opt/cutout/.restore
+sudo mv -Tf /opt/cutout/.restore /opt/cutout/.output
+sudo systemctl restart cutout
+curl --fail http://127.0.0.1:3000/healthz
+curl --fail http://127.0.0.1:3000/version.json
+```
+
+If an older installation has a physical `.output` directory, stop its service and move the directory into a retained release slot before adopting the symlink layout. The release checklist covers local archive reproduction, image verification and rollback rehearsals. [Release checklist](docs/release/RELEASE_CHECKLIST.md)
+
+To build it yourself instead (on any machine with about 2 GB of RAM), install Node 24 and run:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -112,7 +138,7 @@ HOST=127.0.0.1 PORT=3000 npm start
 curl --fail http://127.0.0.1:3000/healthz
 ```
 
-For a service, copy the entire `.output` directory to `/opt/cutout/.output`, create an unprivileged `cutout` system user/group, and install `deploy/cutout.service` under `/etc/systemd/system/`. Set its ExecStart path to your installed Node 24 binary if it differs from `/usr/bin/node`. The generated `.output` (about 60 MB) contains its runtime dependencies and no native binaries, so it can also be built on another OS or CPU architecture and copied over; never copy `node_modules`.
+For a service, install the archive as above (or copy your source build’s entire `.output` into its own release slot and point `/opt/cutout/.output` there), create an unprivileged `cutout` system user/group, and install `deploy/cutout.service` under `/etc/systemd/system/`. Set its ExecStart path to your installed Node 24 binary if it differs from `/usr/bin/node`. The generated `.output` (about 60 MB) contains its runtime dependencies and no native binaries, so it can also be built on another OS or CPU architecture and copied over; never copy `node_modules`.
 
 ```sh
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin cutout
@@ -128,7 +154,7 @@ Place an HTTPS reverse proxy in front of `127.0.0.1:3000`. For a host-installed 
 
 ## Refreshing deployed builds
 
-`/.well-known/security.txt` is generated at **build time**, with an `Expires` date one year later. Rebuild and redeploy at least every six months, and always before the currently served expiry, even if application code has not changed. Check the deployed file after each deployment:
+`/.well-known/security.txt` is generated at **build time**, with an `Expires` date one year later. Reproducible release archives use the source commit timestamp as their build date. Refreshing such an archive requires a newer source commit. Rebuild and redeploy at least every six months, and always before the currently served expiry, even if application code has not changed. Check the deployed file after each deployment:
 
 ```sh
 curl --fail https://cutout.example.com/.well-known/security.txt
@@ -142,7 +168,7 @@ Everything heavy runs in each visitor's browser; the server sends files. Hashed 
 
 Caddy retries connections while the app container is replaced. A Linux ARM64 smoke check at 10 health requests/second saw no failed requests during app replacement (150 requests), with the longest waiting about 1.3 seconds. Restarting Caddy itself failed 2 of 150 requests: a single proxy cannot serve while it is stopped. If uninterrupted proxy updates are required, put a draining load balancer or a second proxy in front. Keep Caddy running for ordinary app updates.
 
-The models (about 90–192 MB per new visitor for background removal, cached in the browser; compatibility retries can fetch another variant, and optional enhance and depth features need more models) download from Hugging Face's CDN, at revisions pinned in the source.
+The models (about 90–192 MB per new visitor for background removal, cached in the browser; compatibility retries can fetch another variant, and the optional depth feature needs another model) download from Hugging Face's CDN, at revisions pinned in the source.
 
 ## Serving models from your own mirror
 
@@ -154,9 +180,9 @@ By default every visitor's browser downloads the models from huggingface.co repo
    node scripts/mirror-models.mjs ./models     # --list shows the files first
    ```
 
-   Mirror only models whose licence allows redistribution (see `/licenses`).
+   Start a new mirror directory when upgrading from a build that included older model revisions. Publish the model notices and license files that the script places beside the model directories. Review the [model provenance](docs/release/MODEL_AND_LICENSE_AUDIT.md) for the intended distribution, including BiRefNet's training-data caveat.
 
-   On HTTPS and localhost, the browser checks every background-removal model file against a SHA-256 pinned in the source (`src/lib/removal-model-specs.ts`) and refuses a file that differs, so the mirror must serve the files **byte for byte**: no re-encoding, reformatted JSON, or Git LFS pointer files. Plain-HTTP LAN development skips this check when WebCrypto is unavailable. The script verifies each file it downloads (and any file it keeps from an earlier run) against those pins, or Hugging Face's LFS hash for the other models.
+   On HTTPS and localhost the app checks the SHA-256 of the removal and depth files before inference, including cached reads. Serve their JSON and ONNX files byte for byte. Plain HTTP LAN development skips the digest check when WebCrypto is unavailable.
 
 2. Serve the directory:
    - **Same domain, with Compose:** uncomment the `./models:/srv/models:ro` volume in `compose.yaml` and the `/models/*` block in `deploy/Caddyfile`, and use `VITE_MODEL_HOST=https://<your domain>/models/`.
@@ -174,7 +200,7 @@ By default every visitor's browser downloads the models from huggingface.co repo
 
 The value is fixed into the client bundle at build time. Use an absolute **HTTPS** base URL, with no credentials, query string, or fragment; a trailing slash is added when absent. Leaving it unset uses Hugging Face at the existing pinned revisions. Vite validates process environment overrides and the selected mode's `.env` files when loading the configuration, before building or starting dev.
 
-The production Content-Security-Policy allows HTTPS connections. Plain HTTP mirrors, **including localhost and loopback**, are rejected even for local development: a different localhost port is a different origin and is blocked by the production policy. For a local mirror, serve it with HTTPS and a certificate the browser trusts. This keeps local builds consistent with production without widening the public policy. If the mirror is on another host, update the Privacy page, which names Hugging Face as the model source. To check the switch, block `huggingface.co` in your browser's developer tools and run a cut.
+The production Content-Security-Policy allows HTTPS connections. Plain HTTP mirrors, **including localhost and loopback**, are rejected even for local development: a different localhost port is a different origin and is blocked by the production policy. For a local mirror, serve it with HTTPS and a certificate the browser trusts. This keeps local builds consistent with production without widening the public policy. The Privacy page identifies the model host from the same build setting. To check the switch, block `huggingface.co` in your browser's developer tools and run a cut.
 
 ## Staging and rollback rehearsal
 
@@ -208,7 +234,7 @@ Rehearse the full cycle once on a staging deployment (or a throwaway Compose sta
 
 5. **Restart gracefully.** `docker compose up -d` (or `restart app`) replaces the app while Caddy's `lb_try_duration` holds requests — see "Capacity and restarts" for the measured behavior. `docker compose down` keeps `caddy_data`, so certificates persist; only `down -v` or removing the volume drops them. Logs stay inside the 10 MB × 3 rotation described above.
 
-6. **Roll back while Caddy stays up.** With the retained tag: `CUTOUT_IMAGE=cutout-app:rollback docker compose up -d --no-build` — no pull; a local-only name has nothing to fetch. From the registry instead, only while the tag or digest is still published: set `CUTOUT_IMAGE` back to it and repeat `docker compose pull app` and `docker compose up -d --no-build` (see "Deploying a released image and rolling back"). systemd: restore the previous `.output` and `systemctl restart cutout`. Re-run step 4 — `/version.json` must report the rollback build.
+6. **Roll back while Caddy stays up.** With the retained tag: `CUTOUT_IMAGE=cutout-app:rollback docker compose up -d --no-build` — no pull; a local-only name has nothing to fetch. From the registry instead, only while the tag or digest is still published: set `CUTOUT_IMAGE` back to it and repeat `docker compose pull app` and `docker compose up -d --no-build` (see "Deploying a released image and rolling back"). For systemd, restore the retained release link and restart the service as described above. Re-run step 4 — `/version.json` must report the rollback build.
 
 ## Behind nginx, Traefik or Cloudflare
 
@@ -273,7 +299,7 @@ node scripts/linux-ci.mjs --ref <commit> --logs /absolute/path/to/linux-ci-evide
 
 ### Ordinary and real-model lanes
 
-The ordinary lane tolerates exactly one declared exclusion: the ten `P1 real integrity:` cases in `scripts/browser-model-cache.mjs`, which run only with `RUN_REAL_MODELS=1` and a `MODEL_CACHE_PROFILE` — an environment the container never receives unless asked. The runner compares the suite's named skips against those ten cases exactly — a renamed, added, missing, duplicated or unnamed skip fails the step, as does any failed, cancelled or todo test or a truncated/inconsistent summary; every other step tolerates no skips at all. Hosted `ci.yml` applies the same check to its advanced-suite log and runs that suite under `shell: bash` (pipefail), so a failing suite cannot go green through the log tee.
+The ordinary lane tolerates exactly one declared exclusion: the ten `P1 real integrity:` cases in `scripts/browser-model-cache.mjs`, which run only with `RUN_REAL_MODELS=1` and a `MODEL_CACHE_PROFILE` — an environment the container never receives unless asked. The runner compares the suite's named skips against those ten cases exactly — a renamed, added, missing, duplicated or unnamed skip fails the step, as does any failed, cancelled or todo test or a truncated/inconsistent summary; every other step tolerates no skips at all. Hosted CI checks every npm test suite, preserves the command exit status and writes the pass, failure and skip counts to the GitHub job summary. Linux WPE target closures make coverage incomplete. [Linux verification receipts](docs/release/LINUX_VERIFICATION.md)
 
 The strict lane opts in, and requires the shared lock and a persistent profile:
 

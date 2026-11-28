@@ -3,6 +3,7 @@
  * One list feeds the Models panel (models.ts), the /licenses page and
  * THIRD_PARTY_NOTICES.txt; scripts/third-party-notices.test.mjs fails when it
  * drifts from the ids and revisions in the code. Weights are never bundled.
+ * A `withdrawn` entry stays listed for provenance, but nothing may fetch it.
  */
 export type ModelGroup = "birefnet" | "swin2sr-x2" | "swin2sr-x4" | "depth";
 
@@ -17,7 +18,16 @@ export type ModelNotice = Readonly<{
   /** The work `id` was converted from, and its licence. */
   upstream: string;
   note?: string;
+  /**
+   * Set when this version no longer downloads, prepares, mirrors or runs the model; the
+   * text says why. The entry and its pin stay as the record of what earlier builds fetched.
+   */
+  withdrawn?: string;
 }>;
+
+/** Neither Xenova conversion declares a licence of its own (checked at both pins, 2026-11-27). */
+const SWIN2SR_WITHDRAWN =
+  "Not downloaded by this version: the converted weights at this revision state no licence of their own.";
 
 export const MODEL_NOTICES: readonly ModelNotice[] = [
   {
@@ -44,6 +54,7 @@ export const MODEL_NOTICES: readonly ModelNotice[] = [
     use: "Enhance 2×",
     licence: "Not stated",
     upstream: "caidas/swin2SR-lightweight-x2-64 (Apache License 2.0), Swin2SR by mv-lab",
+    withdrawn: SWIN2SR_WITHDRAWN,
   },
   {
     id: "Xenova/swin2SR-compressed-sr-x4-48",
@@ -52,6 +63,7 @@ export const MODEL_NOTICES: readonly ModelNotice[] = [
     use: "Enhance 4×",
     licence: "Not stated",
     upstream: "caidas/swin2SR-compressed-sr-x4-48 (Apache License 2.0), Swin2SR by mv-lab",
+    withdrawn: SWIN2SR_WITHDRAWN,
   },
   {
     id: "onnx-community/depth-anything-v2-small",
@@ -64,3 +76,20 @@ export const MODEL_NOTICES: readonly ModelNotice[] = [
 ];
 
 export const modelUrl = (id: string) => `https://huggingface.co/${id}`;
+
+/** Whether this version may fetch `id` (a listed, not withdrawn repository). */
+export const offersModel = (id: string) =>
+  MODEL_NOTICES.some((model) => model.id === id && !model.withdrawn);
+
+/** Whether this version may fetch every model of `group`. */
+export const offersGroup = (group: ModelGroup) => {
+  const models = MODEL_NOTICES.filter((model) => model.group === group);
+  return models.length > 0 && models.every((model) => !model.withdrawn);
+};
+
+/** Enhance needs both Swin2SR conversions; while either is withdrawn it is not offered. */
+export const ENHANCE_OFFERED = offersGroup("swin2sr-x2") && offersGroup("swin2sr-x4");
+
+/** Shown when something still asks for Enhance while its models are withdrawn. */
+export const ENHANCE_WITHDRAWN_MESSAGE =
+  "Enhance isn’t available in this version: the licence of its upscaling models hasn’t been confirmed.";

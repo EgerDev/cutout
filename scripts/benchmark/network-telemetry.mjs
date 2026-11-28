@@ -69,8 +69,7 @@ export function combinedNetworkSummary(pageEntries, contextEntries) {
     unmeasuredByPageTarget,
     workerEncodedDataLength: {
       value: null,
-      reason:
-        "Playwright browser-context worker request events do not expose encoded transfer length",
+      reason: "Page-target CDP events do not expose worker encoded transfer length",
     },
     pageTarget,
     browserContext,

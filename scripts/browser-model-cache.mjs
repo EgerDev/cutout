@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { launchChrome } from "./chrome.mjs";
 import { installFake } from "./fake-transformers.mjs";
+import { MODEL_NOTICES } from "../src/lib/model-notices.ts";
 
 const models = [
   ["birefnet", "BiRefNet lite", "studioludens/birefnet-lite-512"],
@@ -43,7 +44,11 @@ for (const [id, label] of models) {
       await clear.waitFor();
       // When this model is cleared through the visible setting.
       await clear.click();
-      await page.getByRole("button", { name: `Download ${label}`, exact: true }).waitFor();
+      // An offered model can be downloaded again; a withdrawn one's row goes with its files.
+      if (MODEL_NOTICES.some((notice) => notice.group === id && notice.withdrawn)) {
+        await clear.waitFor({ state: "detached" });
+        assert.equal(await page.getByRole("button", { name: `Download ${label}` }).count(), 0);
+      } else await page.getByRole("button", { name: `Download ${label}`, exact: true }).waitFor();
       const entries = await page.evaluate(async () => {
         const { listModelCache } = await import("/src/lib/models.ts");
         return listModelCache();

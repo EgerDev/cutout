@@ -279,3 +279,33 @@ test("launch headers accept supported aliases and sequences with signature-deriv
     );
   }
 });
+
+test("generic binary types are accepted, and the bytes still decide", async () => {
+  // Object storage serves an image uploaded without a type as octet-stream.
+  for (const header of ["application/octet-stream", "binary/octet-stream; charset=binary"]) {
+    const restore = stubFetch(chunked([PNG_BYTES], header));
+    try {
+      const file = await fetchLaunchSource("https://example.com/bucket/shot", null);
+      assert.equal(file.type, "image/png", header);
+      assert.equal(file.name, "shot.png", header);
+    } finally {
+      restore();
+    }
+    await launchRejects(chunked([MARKUP], header), /SVG/, header);
+    await launchRejects(chunked(["%PDF-1.7\n"], header), /not an image/, header);
+  }
+});
+
+test("a generic binary type that is not an image is refused from its first bytes", async () => {
+  // Typed as an image, a wrong body was always read to the end; an untyped download must not be.
+  const { body, counter } = oversizedBody();
+  const restore = stubFetch(
+    new Response(body, { headers: { "content-type": "application/octet-stream" } }),
+  );
+  try {
+    await assert.rejects(fetchLaunchSource("https://example.com/archive", null), /not an image/);
+    assert.ok(counter.pulled <= 3, `read ${counter.pulled} chunks`);
+  } finally {
+    restore();
+  }
+});

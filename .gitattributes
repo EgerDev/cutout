@@ -1,2 +1,30 @@
 # Keep LF on every OS (Windows Git defaults to CRLF; prettier and source-text tests expect LF).
 * text=auto eol=lf
+
+# Keep local execution records, private corpora, model weights and secrets out of git archives.
+**/.git export-ignore
+**/.codex export-ignore
+**/.claude export-ignore
+**/.grok export-ignore
+**/.omo export-ignore
+**/.t3 export-ignore
+**/.remember export-ignore
+**/.env* export-ignore
+**/*.pem export-ignore
+**/*.key export-ignore
+**/*.log export-ignore
+**/*[Pp][Rr][Oo][Mm][Pp][Tt]*.md export-ignore
+**/audit export-ignore
+**/audit-*/** export-ignore
+docs/roadmaps export-ignore
+docs/superpowers export-ignore
+**/aim500 export-ignore
+**/AIM-500 export-ignore
+**/restricted export-ignore
+**/datasets export-ignore
+**/corpus export-ignore
+**/scratch export-ignore
+**/models export-ignore
+**/*.onnx export-ignore
+**/*.onnx_data export-ignore
+**/*.safetensors export-ignore

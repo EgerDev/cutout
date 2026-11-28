@@ -1446,6 +1446,32 @@ export async function downscaleNotice(original: Blob, cleaned: Blob): Promise<st
   );
 }
 
+/** What cleaning cost besides metadata, or null: fewer pixels (downscaleNotice), or the second
+ *  picture or clip a JPEG carried after its image. A vendor's trailing block is metadata. */
+export async function cleanedNotice(original: Blob, cleaned: Blob): Promise<string | null> {
+  const smaller = await downscaleNotice(original, cleaned);
+  if (smaller) return smaller;
+  if (!isJpegSignature(new Uint8Array(await original.slice(0, 4).arrayBuffer()))) return null;
+  const bytes = new Uint8Array(await original.arrayBuffer());
+  let at = 0;
+  try {
+    for (const segment of jpegSegments(bytes, "drop")) at = segment.end;
+  } catch {
+    return null;
+  }
+  // A gain or depth map is another JPEG (SOI); a motion photo's clip is an MP4 ('ftyp').
+  for (; at + 3 < bytes.length; at++) {
+    const a = bytes[at],
+      b = bytes[at + 1],
+      c = bytes[at + 2];
+    const picture = a === 0xff && b === 0xd8 && c === 0xff;
+    const clip = a === 0x66 && b === 0x74 && c === 0x79 && bytes[at + 3] === 0x70;
+    if (picture || clip)
+      return "Saved without metadata. The HDR, depth or motion data stored after the photo was removed too.";
+  }
+  return null;
+}
+
 type Size = { width: number; height: number };
 const sized = (width: number, height: number): Size | null =>
   width > 0 && height > 0 ? { width, height } : null;
@@ -1540,8 +1566,11 @@ function pngHasMetadata(bytes: Uint8Array) {
 
 /** Walk marker boundaries only; entropy bytes are copied, never decoded or re-encoded.
  * T.81 B.1: stuffing/restarts carry no length. TEM/SOI cannot start a scan segment.
- * A malformed/truncated stream must not be certified as a cleaned original. */
-function* jpegSegments(bytes: Uint8Array) {
+ * A malformed/truncated stream must not be certified as a cleaned original.
+ * `trailer`: bytes after EOI are not this image (MPF gain or depth maps, a motion clip, a
+ * vendor block) and can hold metadata of their own. The verifier refuses them; the stripper
+ * stops at EOI, so they are cut off. */
+function* jpegSegments(bytes: Uint8Array, trailer: "refuse" | "drop" = "refuse") {
   let offset = 2;
   while (offset < bytes.length) {
     const start = offset;
@@ -1550,7 +1579,7 @@ function* jpegSegments(bytes: Uint8Array) {
     if (offset >= bytes.length) throw cannotClean();
     const marker = bytes[offset++]!;
     if (marker === 0xd9) {
-      if (offset !== bytes.length) throw cannotClean();
+      if (offset !== bytes.length && trailer === "refuse") throw cannotClean();
       yield { marker, start, end: offset, data: bytes.subarray(offset, offset) };
       return;
     }
@@ -1762,7 +1791,7 @@ export function stripJpegMetadata(bytes: Uint8Array): Uint8Array {
   const chunks: Uint8Array[] = [bytes.subarray(0, 2)]; // SOI (0xFF 0xD8)
   // EXIF goes, but a phone photo stored sideways must not come back sideways.
   let orientation = 0;
-  for (const { marker, start, end, data } of jpegSegments(bytes)) {
+  for (const { marker, start, end, data } of jpegSegments(bytes, "drop")) {
     if (marker === 0xe1) orientation ||= exifOrientation(data);
     // Walk every scan/header: inter-scan metadata must not be copied with entropy.
     if (marker !== 0xe1 && !isJpegMetadataSegment(marker, data))

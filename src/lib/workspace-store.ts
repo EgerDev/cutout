@@ -11,6 +11,7 @@ import { runtime } from "./workspace-runtime";
 import { runQueue, cancelProcessing } from "./workspace-queue";
 import { ingestFiles, hydratePreview } from "./workspace-ingest";
 import { classifyError } from "./errors";
+import { ENHANCE_OFFERED, ENHANCE_WITHDRAWN_MESSAGE } from "./model-notices";
 import { rasterizeSvgFile } from "./files";
 import { resetWorkspace, resumeWorkspace as restoreWorkspace } from "./workspace-lifecycle";
 import type { SavedSession } from "./editor/session";
@@ -49,15 +50,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
   selectItem: (id) => {
     if (!get().items.some((item) => item.id === id)) return;
-    if (id !== get().activeId) {
+    const changed = id !== get().activeId;
+    if (changed) {
       backgroundPick += 1;
       clearSourceBitmapCache();
     }
-    set({
-      activeId: id,
-      inspecting: false,
-      metadata: null,
-    });
+    // The report is reloaded only when the open image changes: keep it for the same one.
+    set({ activeId: id, inspecting: false, ...(changed ? { metadata: null } : {}) });
   },
   setComparing: (comparing) => set({ comparing }),
   setPeeking: (peeking) => set({ peeking }),
@@ -176,6 +175,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const item = get().items.find((entry) => entry.id === id);
     if (!id || !item || get().enhancing || (item.status !== "done" && item.status !== "error"))
       return;
+    // Swin2SR is withdrawn (model-notices.ts): refuse before any state, controller or import.
+    if (!ENHANCE_OFFERED) {
+      set({ errorMessage: ENHANCE_WITHDRAWN_MESSAGE });
+      return;
+    }
     const token = runtime.job;
     const controller = new AbortController();
     runtime.itemAborts.get(id)?.abort();
@@ -378,11 +382,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   reportError: (errorMessage) => set({ errorMessage }),
 }));
 
-// Browser tests read the store; production pages only expose it when loaded with ?e2e,
-// so extensions and injected scripts don't get every image blob by default.
+// Browser automation inspects the store. An ordinary production link must not expose it.
 if (
   typeof window !== "undefined" &&
-  (import.meta.env.DEV || new URLSearchParams(location.search).has("e2e"))
+  (import.meta.env.DEV || (navigator.webdriver && new URLSearchParams(location.search).has("e2e")))
 ) {
   (window as unknown as { __cutoutTest?: unknown }).__cutoutTest = { useWorkspace };
 }
