@@ -14,8 +14,11 @@ and remaining release decisions. No version has been released yet.
 
 - Background removal with BiRefNet lite (ISNet on low-memory devices without WebGPU),
   running on WebGPU or WebAssembly.
-- Refining: brush, click to keep or remove pieces, box re-cut,
-  edge clean-up, colour recolour and knock-out.
+- Refine with brush flow, straight lines, a mask overlay, click-to-keep or remove,
+  box re-cut, edge clean-up, recolouring and colour knock-out.
+- Adjust subject lighting and colour separately from the backdrop. Crop and mirror
+  an image background, enter a hex colour or customise a gradient.
+- Search, sort and filter batches by processing status or quality, then select visible results.
 - Backgrounds (transparent, colour, gradient, blur, depth-aware blur, your own image),
   shadows, framing presets, 40-step history. Enhance (Swin2SR 2× and 4×) is withdrawn while
   the licence of its converted models is unconfirmed (see `docs/provenance.md`).

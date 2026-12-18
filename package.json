@@ -26,7 +26,7 @@
     "postinstall": "node scripts/patch-dependencies.mjs",
     "test:ui": "node --test --test-concurrency=1 scripts/browser-workspace-qol.mjs scripts/browser-stage-lifecycle.mjs scripts/browser-stage-ui.mjs scripts/browser-preview-lifecycle.mjs scripts/browser-metadata.mjs scripts/browser-svg-safety.mjs scripts/browser-storage.mjs scripts/browser-launch-confirm.mjs scripts/browser-unsaved.mjs scripts/browser-unsupported.mjs scripts/browser-interface-recovery.mjs scripts/browser-workspace-queue.mjs scripts/browser-sheet-resize.mjs scripts/browser-model-preparation.mjs scripts/browser-removal-stop.mjs scripts/browser-export-format-keys.mjs",
     "audit:performance": "node scripts/audit-performance.mjs",
-    "test:editor": "node --test src/lib/editor/model.test.ts && node --test --test-concurrency=1 scripts/browser-editor-features.mjs scripts/browser-adjust-pipeline.mjs scripts/browser-sheet-export.mjs scripts/browser-render-geometry.mjs",
+    "test:editor": "node --test src/lib/editor/model.test.ts && node --test --test-concurrency=1 scripts/browser-editor-features.mjs scripts/browser-adjust-pipeline.mjs scripts/browser-sheet-export.mjs scripts/browser-render-geometry.mjs scripts/browser-adjustments.mjs scripts/browser-brush-precision.mjs scripts/browser-batch-organize.mjs",
     "test:removal": "node --test src/lib/removal-budget.test.ts src/lib/removal-diagnostics.test.ts && node --test --test-concurrency=1 scripts/browser-adaptive-removal.mjs scripts/browser-engine-refinement.mjs scripts/browser-engine-cancellation.mjs scripts/browser-firefox-worker.mjs scripts/browser-owned-removal.mjs",
     "test:mobile": "node --test --test-concurrency=1 scripts/browser-mobile.mjs",
     "test:csp": "node --test scripts/browser-csp.mjs",

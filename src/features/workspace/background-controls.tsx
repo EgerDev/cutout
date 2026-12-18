@@ -1,3 +1,6 @@
+import { useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { BackgroundPlacement } from "./background-placement";
 import { ImagePlus, Pipette } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { gradientCss, type BackgroundMode } from "@/lib/formats";
@@ -6,9 +9,16 @@ import { activeSettings } from "@/lib/editor/state";
 import { EditSlider } from "./edit-slider";
 
 const DEFAULT_CUSTOM_COLOR = "#f4f3ef";
+const gradients = [
+  { name: "Mist", from: "#cfdbeb", to: "#fffaf0", angle: 155 },
+  { name: "Dusk", from: "#51466f", to: "#f2ac92", angle: 165 },
+  { name: "Mint", from: "#eaf5ce", to: "#74b5af", angle: 140 },
+  { name: "Ink", from: "#474e5c", to: "#11131a", angle: 160 },
+];
 const STUDIO_GREY = "#cfcac0";
 
 export function BackgroundControls() {
+  const picker = useRef<HTMLInputElement>(null);
   const background = useWorkspace((s) => activeSettings(s).background);
   const customColor = useWorkspace((s) => activeSettings(s).customColor);
   const backgroundImageUrl = useWorkspace((s) => activeSettings(s).backgroundImageUrl);
@@ -102,6 +112,7 @@ export function BackgroundControls() {
               <ImagePlus className="swatch-icon text-muted" aria-hidden="true" />
             )}
             <input
+              ref={picker}
               type="file"
               accept="image/*"
               aria-label="Choose background image"
@@ -121,6 +132,21 @@ export function BackgroundControls() {
         <p className="edit-note">
           The saved background couldn’t be opened. Choose a replacement image.
         </p>
+      ) : null}
+      {background.type === "image" && backgroundImageUrl ? (
+        <BackgroundPlacement
+          key={backgroundImageUrl}
+          url={backgroundImageUrl}
+          replace={() => picker.current?.click()}
+        />
+      ) : null}
+      {background.type === "color" ? (
+        <HexField
+          key={background.color}
+          label="Background hex"
+          color={background.color}
+          apply={(color) => useWorkspace.getState().setCustomColor(color)}
+        />
       ) : null}
       {background.type === "blur" ? (
         <>
@@ -150,6 +176,21 @@ export function BackgroundControls() {
       ) : null}
       {background.type === "gradient" ? (
         <>
+          <div className="look-strip" role="group" aria-label="Gradient presets">
+            {gradients.map(({ name, ...preset }) => (
+              <Chip
+                key={name}
+                label={name}
+                active={
+                  background.from === preset.from &&
+                  background.to === preset.to &&
+                  background.angle === preset.angle
+                }
+                style={{ background: gradientCss(preset) }}
+                onClick={() => onBackground({ type: "gradient", ...preset })}
+              />
+            ))}
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <label className="edit-label">
               From
@@ -168,6 +209,15 @@ export function BackgroundControls() {
               />
             </label>
           </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              onBackground({ ...background, from: background.to, to: background.from })
+            }
+          >
+            Swap colours
+          </Button>
           <EditSlider
             label="Gradient angle"
             unit="°"
@@ -205,5 +255,58 @@ function Chip({
       <span className={cn("swatch-face", className)} style={style} />
       <span className="swatch-label">{label}</span>
     </button>
+  );
+}
+
+function HexField({
+  label,
+  color,
+  apply,
+}: {
+  label: string;
+  color: string;
+  apply: (value: string) => void;
+}) {
+  const [value, setValue] = useState(color);
+  const hex = value.trim().replace(/^#/, "");
+  const valid = /^([a-f0-9]{3}|[a-f0-9]{6})$/i.test(hex);
+  const submit = () => {
+    if (!valid) return;
+    const full = "#" + (hex.length === 3 ? hex.replace(/./g, "$&$&") : hex).toLowerCase();
+    setValue(full);
+    apply(full);
+  };
+  return (
+    <div className="hex-field">
+      <label className="edit-label">
+        {label}
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              submit();
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setValue(color);
+            }
+          }}
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={!valid}
+        />
+      </label>
+      <Button size="sm" variant="secondary" onClick={submit} disabled={!valid}>
+        Apply hex
+      </Button>
+      {!valid ? (
+        <p className="edit-note" role="status">
+          Use three or six hex digits, like #d4e8ff.
+        </p>
+      ) : null}
+    </div>
   );
 }

@@ -3,7 +3,7 @@ import { inspectImageMetadata } from "./metadata-client";
 import type { WorkspaceState, QueueItem, Phase } from "./workspace-types";
 export type { WorkspaceState, QueueItem, Phase } from "./workspace-types";
 import { editorActions, editorDefaults, activeSettings } from "./editor/state";
-import { backgroundPatch, defaults } from "./editor/model";
+import { backgroundPatch, defaultCrop, defaults } from "./editor/model";
 import { processable, clearSourceBitmapCache } from "./editor/canvas";
 import { installEditorPreview } from "./editor/preview";
 import { revoke, closePreview } from "./editor/resources";
@@ -152,6 +152,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           backgroundImageUrl: url,
           backgroundBlob: image,
           background: { type: "image", url },
+          ...defaultCrop,
         });
       },
       (error: unknown) => {

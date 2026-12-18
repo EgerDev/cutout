@@ -72,7 +72,18 @@ function Guide() {
               your image (<Keys k="[" /> and <Keys k="]" />
               ), and a soft edge blends into hair and fur. With a stylus, a lighter touch starts a
               thinner stroke. Zoom up to 800% where you point and hold <Keys k="Space" /> to move
-              around.
+              around. Lower <strong>Flow</strong> to build up edits over several strokes.
+              <strong> Mask</strong> shows removed areas in red.
+            </dd>
+          </div>
+          <div>
+            <dt>Straight edges</dt>
+            <dd>
+              Shift-click to connect the last point to the next one. On a touch screen, switch on
+              <strong> Line</strong> and tap each endpoint. To draw with the keyboard, turn on Line,
+              focus the canvas and use the arrow keys to aim. Hold Shift to move ten pixels at a
+              time.
+              <Keys k="Enter" /> places each point.
             </dd>
           </div>
           <div>
@@ -96,13 +107,26 @@ function Guide() {
         <p>
           In <strong>Adjust</strong>, the background can stay transparent or become white, black,
           any colour, a two-colour gradient, a blurred copy of the photo (optionally depth-aware, so
-          nearby surfaces stay sharper) or an image of your own.
+          nearby surfaces stay sharper) or an image of your own. Pick a solid colour to enter an
+          exact hex value. For a gradient, choose a preset and swap the colours to reverse it.
+        </p>
+        <p>
+          With an image background, drag the frame on its thumbnail to choose the visible area. Zoom
+          in for more room to move. <strong>Mirror image</strong> flips only the backdrop.
+          <strong> Reset crop</strong> restores its original centred placement.
+        </p>
+        <p>
+          <strong>Subject light &amp; colour</strong> changes only the cutout. Start with Bright,
+          Warm or Mono, then adjust exposure, contrast, saturation and warmth. Clear
+          <strong> Apply subject adjustments</strong> to compare with those changes turned off. The
+          switch affects downloads too. Choose Neutral to reset just these sliders.
         </p>
         <p>
           <strong>Framing &amp; presets</strong> fits the subject to a canvas with adjustable
           padding and position: square, 4:5, 16:9, story, passport photo, product (1600 px), profile
           (512 px), transparent asset (1024 px), Amazon, Etsy and eBay, or trimmed to the subject.
-          It also scales, rotates and flips, and <Keys k="G" /> shows centre and thirds guides.{" "}
+          Use the nine alignment points on a fitted preset to position the subject, or turn it in
+          90° steps. Sliders give finer control, and <Keys k="G" /> shows centre and thirds guides.{" "}
           <strong>Shadow</strong> adds a contact or cast shadow, and <strong>Colours</strong>{" "}
           recolours or keys out any colour of the cutout.
         </p>
@@ -146,12 +170,17 @@ function Guide() {
       <DocSection title="Work on several images">
         <p>
           With more than one image open, thumbnails show each one’s progress and you can switch
-          between them while the rest are processed. <strong>Batch</strong> applies one image’s
-          settings or a preset to a selection, matches framing, retries failures and downloads a ZIP
-          (up to 200 MB), a labelled contact sheet or a sprite sheet with a JSON atlas. It can leave
-          out images whose quality check found problems. <strong>Stop</strong>, beside the count
-          above the image, stops the rest of a batch and keeps the finished cutouts;{" "}
-          <strong>Resume</strong> carries on.
+          between them while the rest are processed. In <strong>Batch</strong>, search filenames,
+          filter by status or put images needing attention first. <strong>Select visible</strong>
+          keeps any selections outside the filter. Selected ZIP includes those hidden selections.
+          Sorting the list keeps the original export order.
+        </p>
+        <p>
+          <strong>Batch</strong> applies one image’s settings or a preset to a selection, matches
+          framing, retries failures and downloads a ZIP (up to 200 MB), a labelled contact sheet or
+          a sprite sheet with a JSON atlas. It can leave out images whose quality check found
+          problems. <strong>Stop</strong>, beside the count above the image, stops the rest of a
+          batch and keeps the finished cutouts; <strong>Resume</strong> carries on.
         </p>
       </DocSection>
 

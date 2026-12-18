@@ -2,6 +2,8 @@ import { backgroundBitmap, canvas2d, editedMatte, matteBitmap, sourceBitmap } fr
 import { inspectFill, type InspectMode } from "./inspect.ts";
 import { applyColorMatch, meanOpaque, suggestMatch } from "./match-color.ts";
 import { placement, trimCanvas, type EditSettings, type Rect } from "./model.ts";
+import { backgroundCrop } from "./background-crop.ts";
+import { applyTone, hasTone } from "./subject-tone.ts";
 import { paintShadow } from "./shadow.ts";
 import { gradientCss, previewBackground } from "../formats.ts";
 
@@ -71,12 +73,22 @@ export async function renderCanvas(
         ? { x: 0, y: 0, width: matte.width, height: matte.height }
         : matte.bounds;
     const dest = placement(scaleBox(bounds, scale), w, h, s);
-    await paintPlate(ctx, w, h, s, source, mode, out.width, options.signal);
+    await paintPlate(
+      ctx,
+      w,
+      h,
+      s,
+      source,
+      mode,
+      out.width,
+      Boolean(options.matteMaxSide),
+      options.signal,
+    );
     options.signal?.throwIfAborted();
     const shared = await matteBitmap(matte);
     bitmap = shared.bitmap;
     ownsBitmap = shared.owned;
-    if (mode !== "overlay") matched = maybeMatchSubject(bitmap, ctx, w, h, s, mode) ?? undefined;
+    if (mode !== "overlay") matched = adjustSubject(bitmap, ctx, w, h, s, mode) ?? undefined;
     const drawSource = matched ?? bitmap;
     const bw = drawSource.width / matte.width,
       bh = drawSource.height / matte.height;
@@ -218,6 +230,7 @@ async function paintPlate(
   source: File,
   mode: RenderMode,
   outputWidth: number,
+  capped: boolean,
   signal?: AbortSignal,
 ) {
   // Both mask views read the subject's own alpha, so they start from a transparent plate.
@@ -248,7 +261,7 @@ async function paintPlate(
     ctx.fillRect(0, 0, w, h);
     return;
   }
-  await paintBackground(ctx, w, h, s, source, outputWidth, signal);
+  await paintBackground(ctx, w, h, s, source, outputWidth, capped, signal);
 }
 
 function paintChecker(ctx: CanvasRenderingContext2D, w: number, h: number) {
@@ -302,7 +315,7 @@ function paintEdgeBand(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.putImageData(image, 0, 0);
 }
 
-function maybeMatchSubject(
+function adjustSubject(
   bitmap: ImageBitmap,
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -310,27 +323,41 @@ function maybeMatchSubject(
   s: EditSettings,
   mode: RenderMode,
 ) {
-  if (!s.matchBackground || s.matchStrength <= 0) return null;
-  if (
-    s.background.type === "transparent" ||
-    (s.background.type === "image" && s.background.url === null)
-  )
-    return null;
-  if (mode !== "composite") return null;
-  // Average the whole plate, scaled down, rather than its top-left corner: a photo
-  // background with sky above and ground below would otherwise match to the sky.
-  const sample = canvas2d(Math.min(32, w), Math.min(32, h));
-  sample.context.drawImage(ctx.canvas, 0, 0, sample.canvas.width, sample.canvas.height);
-  const plate = sample.context.getImageData(0, 0, sample.canvas.width, sample.canvas.height);
-  sample.canvas.width = 0;
-  sample.canvas.height = 0;
+  if (mode === "mask" || mode === "edge") return null;
+  const match =
+    mode === "composite" &&
+    s.matchBackground &&
+    s.matchStrength > 0 &&
+    s.background.type !== "transparent" &&
+    !(s.background.type === "image" && s.background.url === null);
+  const tone = hasTone(s);
+  if (!match && !tone) return null;
   const { canvas, context } = canvas2d(bitmap.width, bitmap.height);
-  context.drawImage(bitmap, 0, 0);
-  const image = context.getImageData(0, 0, canvas.width, canvas.height);
-  const match = suggestMatch(meanOpaque(image.data), meanOpaque(plate.data));
-  applyColorMatch(image.data, match, s.matchStrength);
-  context.putImageData(image, 0, 0);
-  return canvas;
+  try {
+    context.drawImage(bitmap, 0, 0);
+    const image = context.getImageData(0, 0, canvas.width, canvas.height);
+    if (match) {
+      // Sample the entire plate so a sky in the top corner doesn't dominate the match.
+      const sample = canvas2d(Math.min(32, w), Math.min(32, h));
+      try {
+        sample.context.drawImage(ctx.canvas, 0, 0, sample.canvas.width, sample.canvas.height);
+        const plate = sample.context.getImageData(0, 0, sample.canvas.width, sample.canvas.height);
+        applyColorMatch(
+          image.data,
+          suggestMatch(meanOpaque(image.data), meanOpaque(plate.data)),
+          s.matchStrength,
+        );
+      } finally {
+        sample.canvas.width = sample.canvas.height = 0;
+      }
+    }
+    if (tone) applyTone(image.data, s);
+    context.putImageData(image, 0, 0);
+    return canvas;
+  } catch (error) {
+    canvas.width = canvas.height = 0;
+    throw error;
+  }
 }
 
 async function paintBackground(
@@ -340,6 +367,7 @@ async function paintBackground(
   s: EditSettings,
   source: File,
   outputWidth: number,
+  capped: boolean,
   signal?: AbortSignal,
 ) {
   const bg = previewBackground(s.background, s.exportFormat);
@@ -363,11 +391,36 @@ async function paintBackground(
     blob = s.backgroundBlob ?? (await fetchBackgroundBlob(bg.url));
     if (!blob) throw new Error("Background image is unavailable. Choose it again.");
   }
+  // Panning uses the same bounded preview bitmap at every zoom. A full export
+  // can need more source pixels than its output dimensions suggest.
+  const resolution = capped ? 1 : s.backgroundZoom / 100;
   const { bitmap, release } = blob
-    ? await backgroundBitmap(blob, w, h)
+    ? await backgroundBitmap(blob, w * resolution, h * resolution)
     : await sourceBitmap(source, w, h);
   try {
-    const scale = Math.max(w / bitmap.width, h / bitmap.height) * (bg.type === "blur" ? 1.16 : 1);
+    if (bg.type === "image") {
+      const crop = backgroundCrop(bitmap.width / bitmap.height, w / h, s);
+      ctx.save();
+      if (s.backgroundMirror) {
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+      }
+      const left = s.backgroundMirror ? 1 - crop.width - crop.x : crop.x;
+      ctx.drawImage(
+        bitmap,
+        Math.max(0, left) * bitmap.width,
+        crop.y * bitmap.height,
+        crop.width * bitmap.width,
+        crop.height * bitmap.height,
+        0,
+        0,
+        w,
+        h,
+      );
+      ctx.restore();
+      return;
+    }
+    const scale = Math.max(w / bitmap.width, h / bitmap.height) * 1.16;
     const x = (w - bitmap.width * scale) / 2,
       y = (h - bitmap.height * scale) / 2,
       bw = bitmap.width * scale,
@@ -376,13 +429,11 @@ async function paintBackground(
     // the preview, sheets and download look the same at the same displayed size.
     const radius = (s.blurAmount * w) / Math.max(1, outputWidth);
     if (
-      bg.type === "blur" &&
       s.blurDepth &&
       (await paintDepthBlur(ctx, w, h, source, bitmap, radius, x, y, bw, bh, signal))
     )
       return;
-    if (bg.type === "blur") drawBlurred(ctx, bitmap, radius, x, y, bw, bh);
-    else ctx.drawImage(bitmap, x, y, bw, bh);
+    drawBlurred(ctx, bitmap, radius, x, y, bw, bh);
   } finally {
     release();
   }

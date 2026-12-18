@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { Brush, Eraser, Redo2, Undo2 } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent,
+} from "react";
+import { Blend, Brush, Eraser, Redo2, Slash, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
@@ -20,6 +29,7 @@ import { EditorGuide } from "./editor-guide";
 import { ModeTile, OriginalToggle } from "./editor-panel";
 import { surfaceWidth, useCanvasZoom } from "./use-canvas-zoom";
 import { ZoomControls } from "./zoom-controls";
+import "./brush-precision.css";
 
 type Mode = Stroke["mode"];
 type Gesture = {
@@ -27,10 +37,12 @@ type Gesture = {
   mode: Mode;
   size: number;
   hardness: number;
+  flow: number;
+  line: boolean;
   points: Point[];
   /** Earlier parts of a stroke too long for one (4096 points each), saved as strokes of their own. */
   done: Point[][];
-  /** Soft strokes paint through one mask for the whole stroke, so overlaps never build up. */
+  /** Soft or partial strokes share one mask, so overlaps never build up. */
   mask: StrokeMask | null;
 };
 /** What this dialog edits: nothing reaches the workspace until Apply. */
@@ -43,6 +55,8 @@ type Draft = Readonly<{
 }>;
 
 const MAX_STROKES = 500;
+/** The renderer clamps stroke opacity at 2%. */
+const MIN_FLOW = 2;
 const SIZE_STEPS = 1000;
 /** Size presets as fractions of the image's short side, with the dot drawn on each chip. */
 const SIZE_PRESETS = [
@@ -66,6 +80,19 @@ const stepOf = (size: number) =>
   Math.round((Math.log(size / MIN_SIZE) / Math.log(MAX_SIZE / MIN_SIZE)) * SIZE_STEPS);
 const clampSize = (size: number) => Math.min(MAX_SIZE, Math.max(MIN_SIZE, size));
 
+function strokeFor(
+  { mode, size, hardness, flow }: Pick<Gesture, "mode" | "size" | "hardness" | "flow">,
+  points: readonly Point[],
+): Stroke {
+  return {
+    mode,
+    size,
+    points,
+    ...(hardness < 100 ? { hardness } : {}),
+    ...(flow < 100 ? { flow } : {}),
+  };
+}
+
 export function BrushEditor({
   open,
   onOpenChange,
@@ -78,6 +105,9 @@ export function BrushEditor({
   const [mode, setMode] = useState<Mode>("erase"),
     [size, setSize] = useState(0.05),
     [softness, setSoftness] = useState(0),
+    [flow, setFlow] = useState(100),
+    [line, setLine] = useState(false),
+    [overlay, setOverlay] = useState(false),
     [original, setOriginal] = useState(false),
     [note, setNote] = useState("");
   const hardness = 100 - softness;
@@ -88,6 +118,8 @@ export function BrushEditor({
     source = useRef<HTMLCanvasElement | null>(null),
     base = useRef<ImageBitmap | null>(null),
     gesture = useRef<Gesture | null>(null),
+    guide = useRef<SVGLineElement>(null),
+    keyboardPoint = useRef<Point | null>(null),
     cursorRef = useRef<HTMLDivElement>(null),
     innerCursorRef = useRef<HTMLDivElement>(null),
     viewport = useRef<HTMLDivElement>(null),
@@ -97,6 +129,7 @@ export function BrushEditor({
     result = item?.resultBlob,
     strokes = draft?.strokes;
   const ready = Boolean(strokes && loaded?.result === result && loaded?.strokes === strokes);
+  const endpoint = strokes?.at(-1)?.points.at(-1);
 
   // A fresh draft from the workspace each time the dialog opens; closing discards it.
   useEffect(() => {
@@ -105,12 +138,14 @@ export function BrushEditor({
     const start = activeSettings(state).strokes;
     setDraft({ id: state.activeId, start, strokes: start, redo: [] });
     setMode("erase");
+    setLine(false);
+    setOverlay(false);
     setOriginal(false);
     setNote("");
     return () => setDraft(null);
   }, [open]);
 
-  /** The soft stroke just painted live, which the canvas already shows as it will render. */
+  /** A masked stroke painted live, which the canvas already shows as it will render. */
   const live = useRef<Stroke | null>(null);
   // What `base` currently shows, so an appended stroke can be painted on top instead of rebuilt.
   const painted = useRef<{ result: Blob; strokes: readonly Stroke[] } | null>(null);
@@ -167,6 +202,7 @@ export function BrushEditor({
     setLoaded(null);
     setError("");
     gesture.current = null;
+    hideCursor();
     void (async () => {
       let bitmap: ImageBitmap | undefined,
         plate: Awaited<ReturnType<typeof sourceBitmap>> | undefined;
@@ -280,6 +316,7 @@ export function BrushEditor({
   }
   function redo() {
     if (gesture.current) return;
+    if (keyboardPoint.current) hideCursor();
     setDraft((d) => {
       const [next, ...rest] = d?.redo ?? [];
       if (!d || !next) return d;
@@ -315,7 +352,8 @@ export function BrushEditor({
     } catch {
       /* already released */
     }
-    redraw();
+    hideCursor();
+    if (!g.line) redraw();
   }
   const zoomer = useCanvasZoom(viewport, surface, { enabled: open, onGestureStart: cancelGesture });
   const { zoom } = zoomer;
@@ -351,29 +389,51 @@ export function BrushEditor({
       rect.width,
       rect.height,
     );
-    compositeMask(ctx, g.mask, rect, g.mode, source.current);
+    compositeMask(ctx, g.mask, rect, g.mode, source.current, g.flow / 100);
   }
-  function ring(x: number, y: number, fraction: number) {
-    const c = canvas.current,
-      outer = cursorRef.current;
-    if (!c || !outer) return;
-    const r = c.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return;
-    const diameter = Math.max(4, Math.round(fraction * Math.min(r.width, r.height)));
-    outer.style.width = `${diameter}px`;
-    outer.style.height = `${diameter}px`;
-    outer.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
-    outer.style.display = "block";
-    const inner = innerCursorRef.current;
-    if (inner) {
-      const core = Math.max(2, Math.round((diameter * hardness) / 100));
-      inner.style.width = `${core}px`;
-      inner.style.height = `${core}px`;
-      inner.style.display = hardness < 100 ? "block" : "none";
-    }
+  /** Move a lightweight guide while aiming. Rasterize the segment only on release. */
+  function aim(from: Point, to: Point) {
+    const path = guide.current;
+    if (!path) return;
+    path.setAttribute("x1", `${from.x * 100}%`);
+    path.setAttribute("y1", `${from.y * 100}%`);
+    path.setAttribute("x2", `${to.x * 100}%`);
+    path.setAttribute("y2", `${to.y * 100}%`);
+    path.style.display = "block";
   }
+  const ring = useCallback(
+    (x: number, y: number, fraction: number) => {
+      const c = canvas.current,
+        outer = cursorRef.current;
+      if (!c || !outer) return;
+      const r = c.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const diameter = Math.max(4, Math.round(fraction * Math.min(r.width, r.height)));
+      outer.style.width = `${diameter}px`;
+      outer.style.height = `${diameter}px`;
+      outer.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+      outer.style.display = "block";
+      const inner = innerCursorRef.current;
+      if (inner) {
+        const core = Math.max(2, Math.round((diameter * hardness) / 100));
+        inner.style.width = `${core}px`;
+        inner.style.height = `${core}px`;
+        inner.style.display = hardness < 100 ? "block" : "none";
+      }
+    },
+    [hardness],
+  );
+  // Unlike the mouse, the keyboard cursor stays on the same image pixel when zooming.
+  useLayoutEffect(() => {
+    const at = keyboardPoint.current;
+    if (!at) return;
+    const r = canvas.current?.getBoundingClientRect();
+    if (r) ring(at.x * r.width, at.y * r.height, size);
+  }, [ring, size, zoom]);
   function updateCursor(e: PointerEvent<HTMLCanvasElement>) {
-    if (original || zoomer.spaceHeld) return hideCursor();
+    if (original || zoomer.isBusy()) return hideCursor();
+    if (keyboardPoint.current) hideCursor();
+    if (flash.current) clearTimeout(flash.current);
     const r = e.currentTarget.getBoundingClientRect();
     pointerAt.current = { x: e.clientX - r.left, y: e.clientY - r.top };
     ring(
@@ -383,13 +443,48 @@ export function BrushEditor({
     );
   }
   function hideCursor() {
+    keyboardPoint.current = null;
     if (cursorRef.current) cursorRef.current.style.display = "none";
+    if (guide.current) guide.current.style.display = "none";
+  }
+
+  // In Line mode the focused viewport doubles as a keyboard target. Keep ordinary
+  // arrow-key scrolling everywhere else. The step is in original image pixels.
+  function placePoint(e: ReactKeyboardEvent<HTMLDivElement>) {
+    const c = canvas.current;
+    if (!line || !ready || original || !c || !item || gesture.current || zoomer.isBusy()) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    const p = keyboardPoint.current ?? endpoint ?? { x: 0.5, y: 0.5 };
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (e.repeat) return;
+      const points = endpoint && (endpoint.x !== p.x || endpoint.y !== p.y) ? [endpoint, p] : [p];
+      addStrokes([strokeFor({ mode, size, hardness, flow }, points)]);
+      hideCursor();
+      return;
+    }
+    const dx = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    const dy = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    const next = {
+      x: Math.max(0, Math.min(1, p.x + (dx * step) / (item.width || c.width))),
+      y: Math.max(0, Math.min(1, p.y + (dy * step) / (item.height || c.height))),
+    };
+    if (flash.current) clearTimeout(flash.current);
+    keyboardPoint.current = next;
+    const r = c.getBoundingClientRect();
+    ring(next.x * r.width, next.y * r.height, size);
+    if (endpoint) aim(endpoint, next);
+    cursorRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   /** Show the brush at its new size: under the pointer, or mid-view for a moment. */
   function showSize(next?: number) {
     const c = canvas.current,
       vp = viewport.current,
       at = pointerAt.current;
+    if (keyboardPoint.current) return;
     if (at && !original) {
       requestAnimationFrame(() => ring(at.x, at.y, next ?? sizeRef.current));
       return;
@@ -422,20 +517,26 @@ export function BrushEditor({
     const c = e.currentTarget;
     const strokeSize = penStrokeSize(size, e.pointerType, e.pressure);
     const radius = Math.max(0.5, (strokeSize * Math.min(c.width, c.height)) / 2);
+    const straight = line || e.shiftKey;
+    const p = point(e);
+    const start = straight && endpoint ? endpoint : p;
     const g: Gesture = {
       pointer: e.pointerId,
       mode,
       size: strokeSize,
       hardness,
-      points: [point(e)],
+      flow,
+      line: straight,
+      points: [start],
       done: [],
       mask:
-        hardness < 100
+        !straight && (hardness < 100 || flow < 100)
           ? new StrokeMask(0, 0, c.width, c.height, radius, (radius * hardness) / 100)
           : null,
     };
     gesture.current = g;
-    paintLive(g.points, g);
+    if (straight) aim(start, p);
+    else paintLive(g.points, g);
   }
   function move(e: PointerEvent<HTMLCanvasElement>) {
     updateCursor(e);
@@ -444,6 +545,7 @@ export function BrushEditor({
     const p = point(e),
       last = g.points.at(-1);
     if (!last) return;
+    if (g.line) return aim(last, p);
     // Points closer than a tenth of the brush add nothing but length.
     if (Math.hypot(p.x - last.x, p.y - last.y) < Math.max(0.001, g.size * 0.1)) return;
     if (g.points.length >= 4096) {
@@ -456,20 +558,18 @@ export function BrushEditor({
   function end(e: PointerEvent<HTMLCanvasElement>, cancel = false) {
     const g = gesture.current;
     if (!g || g.pointer !== e.pointerId) return;
+    if (cancel) return cancelGesture();
     gesture.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId))
       e.currentTarget.releasePointerCapture(e.pointerId);
-    if (cancel) {
-      redraw();
-      return;
+    if (g.line) {
+      hideCursor();
+      const p = point(e);
+      const start = g.points[0];
+      if (start && (p.x !== start.x || p.y !== start.y)) g.points.push(p);
     }
-    const made = [...g.done, g.points].map((points): Stroke => ({
-      mode: g.mode,
-      size: g.size,
-      points,
-      ...(g.hardness < 100 ? { hardness: g.hardness } : {}),
-    }));
-    // A soft stroke already sits on the canvas exactly as it renders: keep it, don't redraw it.
+    const made = [...g.done, g.points].map((points) => strokeFor(g, points));
+    // A masked stroke already sits on the canvas exactly as it renders.
     if (g.mask && made.length === 1) live.current = made[0] ?? null;
     addStrokes(made);
   }
@@ -481,6 +581,17 @@ export function BrushEditor({
       ? `${Math.max(1, Math.round(fraction * shortSide))} px`
       : `${(fraction * 100).toFixed(1)}%`;
   const sizeLabel = presetLabel(size);
+  const hint = original
+    ? "Turn off Original to keep painting."
+    : line
+      ? endpoint
+        ? "Tap to connect points. Drag to aim."
+        : "Tap a start point, then an end point."
+      : overlay
+        ? "Red shows the removed areas."
+        : mode === "erase"
+          ? "Paint to erase. Shift-click draws a line."
+          : "Paint to restore the faded areas.";
   const status =
     error ||
     (!ready
@@ -497,7 +608,7 @@ export function BrushEditor({
       wide
     >
       {/* The tool panel: a column beside the canvas on a desktop, rows under it on a phone. */}
-      <div className="editor-side">
+      <div className="editor-side brush-panel">
         <div className="editor-section editor-mode">
           <div className="editor-section-label" aria-hidden="true">
             Mode
@@ -556,6 +667,7 @@ export function BrushEditor({
             <input
               className="brush-range"
               aria-label="Brush size"
+              aria-valuetext={sizeLabel}
               aria-keyshortcuts="[ ]"
               type="range"
               min="0"
@@ -597,6 +709,7 @@ export function BrushEditor({
             <input
               className="brush-range edge-range"
               aria-label="Edge softness"
+              aria-valuetext={edgeLabel(softness)}
               type="range"
               min="0"
               max="100"
@@ -604,11 +717,54 @@ export function BrushEditor({
               onChange={(e) => setSoftness(Number(e.target.value))}
             />
           </div>
-          <p role="status" className={`editor-note${note ? "" : " is-hint"}`}>
-            {note ||
-              (mode === "erase"
-                ? "Paint over what shouldn’t be there. A soft edge blends into hair and fur."
-                : "The faded photo shows what you can bring back: paint over it to restore.")}
+          <div className="brush-precision">
+            <label className="brush-flow">
+              <span>Flow</span>
+              <input
+                className="brush-range"
+                aria-label="Brush flow"
+                aria-valuetext={`${flow}%`}
+                type="range"
+                min={MIN_FLOW}
+                max="100"
+                value={flow}
+                style={
+                  { "--fill": `${((flow - MIN_FLOW) / (100 - MIN_FLOW)) * 100}%` } as CSSProperties
+                }
+                onChange={(e) => setFlow(Number(e.target.value))}
+              />
+              <span aria-hidden="true">{flow}%</span>
+            </label>
+            <div className="brush-chips">
+              <button
+                type="button"
+                className="brush-chip"
+                aria-label="Straight line"
+                aria-pressed={line}
+                title="Draw from the last point (Shift-click)"
+                onClick={() => setLine(!line)}
+              >
+                <Slash aria-hidden="true" className="size-4" />
+                Line
+              </button>
+              <button
+                type="button"
+                className="brush-chip"
+                aria-label="Mask overlay"
+                aria-pressed={overlay}
+                title="Show removed areas in red"
+                onClick={() => {
+                  setOriginal(false);
+                  setOverlay(!overlay);
+                }}
+              >
+                <Blend aria-hidden="true" className="size-4" />
+                Mask
+              </button>
+            </div>
+          </div>
+          <p role="status" className="editor-note">
+            {note || hint}
           </p>
         </div>
         <div className="editor-section editor-history-section">
@@ -643,7 +799,15 @@ export function BrushEditor({
           ref={viewport}
           className={`brush-viewport stage-viewport${zoomer.spaceHeld ? " space-pan" : ""}`}
           tabIndex={0}
+          role="group"
           aria-label="Scrollable brush canvas"
+          aria-description={
+            line ? "Use arrow keys to aim. Press Enter to place the next point." : undefined
+          }
+          onKeyDown={placePoint}
+          onBlur={() => {
+            if (keyboardPoint.current) hideCursor();
+          }}
         >
           <div
             ref={surface}
@@ -654,10 +818,11 @@ export function BrushEditor({
               ref={ghost}
               className="brush-ghost"
               aria-hidden="true"
-              style={{ opacity: original ? 1 : mode === "restore" ? 0.3 : 0 }}
+              style={{ opacity: original || overlay ? 1 : mode === "restore" ? 0.3 : 0 }}
             />
             <canvas
               ref={canvas}
+              className={overlay ? "brush-mask-overlay" : undefined}
               aria-label={`${mode === "erase" ? "Erase" : "Restore"} brush canvas`}
               onPointerDown={down}
               onPointerMove={move}
@@ -678,13 +843,27 @@ export function BrushEditor({
                 imageRendering: zoom >= 200 ? "pixelated" : "auto",
               }}
             />
+            <svg className="brush-line-guide" aria-hidden="true">
+              <line ref={guide} />
+              {line && endpoint && !original && (
+                <circle cx={`${endpoint.x * 100}%`} cy={`${endpoint.y * 100}%`} r="4" />
+              )}
+            </svg>
             <div ref={cursorRef} className="brush-cursor-ring" aria-hidden="true">
               <div ref={innerCursorRef} className="brush-cursor-inner" />
               <div className={`brush-cursor-dot ${mode}`} />
             </div>
           </div>
         </div>
-        <OriginalToggle pressed={original} onClick={() => setOriginal(!original)} />
+        <OriginalToggle
+          pressed={original}
+          onClick={() => {
+            cancelGesture();
+            hideCursor();
+            setOverlay(false);
+            setOriginal(!original);
+          }}
+        />
         <ZoomControls {...zoomer} />
       </div>
       <div className="editor-footer">
@@ -718,6 +897,22 @@ const BRUSH_GUIDE = [
   [
     "Edge",
     "Hard paints a crisp edge. Soft fades out towards the rim, so erasing around hair, fur or glass blends instead of leaving a cut line. The inner ring on the cursor is where it stops being full strength.",
+  ],
+  [
+    "Flow",
+    "Lower the strength to erase or restore a little at a time. Passing over the same spot in one stroke keeps the same strength. Lift and paint again to build it up.",
+  ],
+  [
+    "Straight line",
+    "Shift-click to connect the last point to a new one. Or turn on Line and tap each point in turn. Drag to aim, then lift to draw. Turn off Line to paint freely again.",
+  ],
+  [
+    "Keyboard drawing",
+    "With Line on, focus the canvas. Use the arrow keys to move one pixel or Shift and an arrow to move ten. Press Enter to place each point, starting at the centre or the last point.",
+  ],
+  [
+    "Mask overlay",
+    "Mask shows the original photo with removed areas in red. A lighter tint means some of the photo is still visible. The tint stays out of your download.",
   ],
   [
     "Zoom and move",

@@ -40,6 +40,7 @@ export async function editedAlpha(
         exportFormat: "png",
         shadow: false,
         matchBackground: false,
+        toneEnabled: false,
       },
     },
     { maxSide: max, matteMaxSide: MATTE_PREVIEW_MAX, signal },

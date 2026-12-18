@@ -79,6 +79,11 @@ test("version 1 workspaces load with new editor defaults", () => {
       },
     ],
   });
+  assert.equal(parsed.items[0]?.settings.backgroundZoom, 100);
+  assert.equal(parsed.items[0]?.settings.backgroundX, 50);
+  assert.equal(parsed.items[0]?.settings.backgroundMirror, false);
+  assert.equal(parsed.items[0]?.settings.exposure, 0);
+  assert.equal(parsed.items[0]?.settings.toneEnabled, true);
   assert.equal(parsed.items[0]?.settings.scale, 100);
   assert.equal(parsed.items[0]?.settings.hints.length, 0);
   assert.equal(parsed.items[0]?.settings.decontaminate, "off");

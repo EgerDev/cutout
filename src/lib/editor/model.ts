@@ -1,3 +1,4 @@
+import { neutralTone, type SubjectTone } from "./subject-tone.ts";
 import type { BackgroundMode, ExportFormat } from "../formats.ts";
 
 export type Point = Readonly<{ x: number; y: number }>;
@@ -73,55 +74,67 @@ export const INSPECT_LABELS: Readonly<Record<InspectMode, string>> = {
 export type RemovalMode = "auto" | "quick" | "maximum";
 export type DecontaminateMode = "off" | "auto" | "manual";
 export type ShadowKind = "contact" | "cast";
-export type EditSettings = Readonly<{
-  exportFormat: ExportFormat;
-  exportWidth: number | null;
-  exportHeight: number | null;
-  background: BackgroundMode;
-  customColor: string;
-  backgroundImageUrl: string | null;
-  backgroundBlob: Blob | null;
-  /** Blur radius in full-resolution output pixels. */
-  blurAmount: number;
-  /** Blur less where the original is near the camera (Depth Anything on device). */
-  blurDepth: boolean;
-  /** Pixels kept around the subject by the trim preset. */
-  trimPadding: number;
-  stripMetadata: boolean;
-  feather: number;
-  choke: number;
-  strokes: readonly Stroke[];
-  hints: readonly Hint[];
-  recolors: readonly Recolor[];
-  /** RGB distance (0-255) within which a colour counts as `from`. */
-  recolorTolerance: number;
-  preset: Preset;
-  padding: number;
-  positionX: number;
-  positionY: number;
-  scale: number;
-  rotate: number;
-  flipX: boolean;
-  shadow: boolean;
-  shadowKind: ShadowKind;
-  shadowOpacity: number;
-  shadowSoftness: number;
-  shadowDistance: number;
-  shadowAngle: number;
-  shadowSpread: number;
-  shadowColor: string;
-  shadowPerspective: number;
-  shadowSilhouette: boolean;
-  decontaminate: DecontaminateMode;
-  decontaminateAmount: number;
-  decontaminateWidth: number;
-  decontaminateColor: string | null;
-  matchBackground: boolean;
-  matchStrength: number;
-  quality: number;
-  targetKB: number | null;
-}>;
+export const defaultCrop = {
+  backgroundZoom: 100,
+  backgroundX: 50,
+  backgroundY: 50,
+  backgroundMirror: false,
+};
+export type EditSettings = SubjectTone &
+  Readonly<typeof defaultCrop> &
+  Readonly<{
+    toneEnabled: boolean;
+    exportFormat: ExportFormat;
+    exportWidth: number | null;
+    exportHeight: number | null;
+    background: BackgroundMode;
+    customColor: string;
+    backgroundImageUrl: string | null;
+    backgroundBlob: Blob | null;
+    /** Blur radius in full-resolution output pixels. */
+    blurAmount: number;
+    /** Blur less where the original is near the camera (Depth Anything on device). */
+    blurDepth: boolean;
+    /** Pixels kept around the subject by the trim preset. */
+    trimPadding: number;
+    stripMetadata: boolean;
+    feather: number;
+    choke: number;
+    strokes: readonly Stroke[];
+    hints: readonly Hint[];
+    recolors: readonly Recolor[];
+    /** RGB distance (0-255) within which a colour counts as `from`. */
+    recolorTolerance: number;
+    preset: Preset;
+    padding: number;
+    positionX: number;
+    positionY: number;
+    scale: number;
+    rotate: number;
+    flipX: boolean;
+    shadow: boolean;
+    shadowKind: ShadowKind;
+    shadowOpacity: number;
+    shadowSoftness: number;
+    shadowDistance: number;
+    shadowAngle: number;
+    shadowSpread: number;
+    shadowColor: string;
+    shadowPerspective: number;
+    shadowSilhouette: boolean;
+    decontaminate: DecontaminateMode;
+    decontaminateAmount: number;
+    decontaminateWidth: number;
+    decontaminateColor: string | null;
+    matchBackground: boolean;
+    matchStrength: number;
+    quality: number;
+    targetKB: number | null;
+  }>;
 export const defaults: EditSettings = {
+  ...defaultCrop,
+  ...neutralTone,
+  toneEnabled: true,
   exportFormat: "png",
   exportWidth: null,
   exportHeight: null,
@@ -198,6 +211,15 @@ const HISTORY_LABELS: Readonly<Record<string, string>> = {
   background: "Background",
   customColor: "Background colour",
   "backgroundImageUrl,backgroundBlob,background": "Background image",
+  backgroundPosition: "Position background",
+  backgroundZoom: "Background zoom",
+  backgroundX: "Background horizontal position",
+  backgroundY: "Background vertical position",
+  backgroundMirror: "Mirror background",
+  "backgroundZoom,backgroundX,backgroundY,backgroundMirror": "Reset background crop",
+  "exposure,contrast,saturation,warmth,toneEnabled": "Subject look",
+  toneEnabled: "Apply subject adjustments",
+  "positionX,positionY": "Align subject",
   blurAmount: "Blur amount",
   blurDepth: "Depth-aware blur",
   exportFormat: "Format",

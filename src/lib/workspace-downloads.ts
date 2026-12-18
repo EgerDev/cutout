@@ -1,5 +1,6 @@
 import { runtime } from "./workspace-runtime";
 import { copyPngOrShare } from "./clipboard";
+import { hasTone } from "./editor/subject-tone";
 import { encodeExport } from "./editor/export";
 import { activeSettings, type Get, type Set } from "./editor/state";
 import { readClient } from "./device";
@@ -253,7 +254,10 @@ export function downloadActions(
           tight: false,
           maxSide: MATTE_PREVIEW_MAX,
         });
-        const svg = await vectorizeBlob(matte.blob ?? (await matte.encode()), { colors: 16 });
+        const svg = await vectorizeBlob(matte.blob ?? (await matte.encode()), {
+          colors: 16,
+          tone: hasTone(settings) ? settings : undefined,
+        });
         if (generation !== runtime.job || get().activeId !== item.id) return;
         set({
           errorMessage: downloadBlob(svg, resultFilename(item.name, "svg"))
