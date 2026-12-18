@@ -3,7 +3,7 @@
 # The build stage runs on the builder's own platform: .output is plain JavaScript, so one
 # build serves amd64 and arm64 images without emulating the other architecture.
 ARG APP_STAGE=build
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 AS build
+FROM --platform=$BUILDPLATFORM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS build
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 COPY scripts/patch-dependencies.mjs ./scripts/patch-dependencies.mjs
@@ -36,7 +36,7 @@ COPY .output /app/.output
 FROM ${APP_STAGE} AS payload
 
 # .output is plain JavaScript (no native modules), so the runtime needs no glibc.
-FROM node:24-alpine@sha256:ebfe2f90462722a7a4de65e91990e97fe0d401c70e0e762c5b53302f905ec1c1 AS runtime
+FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS runtime
 # Heap cap below the 256 MB container limit, so V8 collects garbage before the
 # kernel OOM-kills the process.
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 NODE_OPTIONS=--max-old-space-size=192
