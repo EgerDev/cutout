@@ -137,7 +137,8 @@ test("variant previews render separate edits from one result, restore after URL 
     state.selectItem(state.items[0].id);
     state.resetAdjust();
     // Evict the saved background from the bounded history.
-    for (let index = 1; index <= 41; index++) state.changeEdit({ warmth: index });
+    for (let index = 1; index <= 41; index++)
+      state.changeEdit({ warmth: index }, `warmth-${index}`);
     state.setCustomColor("#ff0000");
   });
   assert.equal(
