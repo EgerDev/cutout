@@ -30,7 +30,6 @@
     "test:removal": "node --test src/lib/removal-budget.test.ts src/lib/removal-diagnostics.test.ts && node --test --test-concurrency=1 scripts/browser-adaptive-removal.mjs scripts/browser-engine-refinement.mjs scripts/browser-engine-cancellation.mjs scripts/browser-firefox-worker.mjs scripts/browser-owned-removal.mjs",
     "test:mobile": "node --test --test-concurrency=1 scripts/browser-mobile.mjs",
     "test:csp": "node --test --test-concurrency=1 scripts/browser-csp.mjs scripts/browser-offline.mjs",
-    "test:offline": "node --test scripts/browser-offline.mjs",
     "test:a11y": "node --test --test-concurrency=1 scripts/browser-a11y.mjs",
     "test:heic": "node --test scripts/browser-heic.mjs",
     "start": "node --env-file-if-exists=.env.production .output/server/index.mjs",

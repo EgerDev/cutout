@@ -64,6 +64,6 @@ terminal. The added browser tests use generated images and check exported pixels
 stroke replay, touch and keyboard input, selection and ZIP entries. Mobile viewport
 checks use browser emulation.
 
-For offline verification use a production build and `CUTOUT_OFFLINE_MODEL=1 npm run test:offline`
+For offline verification use a production build and `CUTOUT_OFFLINE_MODEL=1 node --test scripts/browser-offline.mjs`
 with `APP_URL` pointing to the server. The tests exercise a browser restart, model verification,
 PNG download, damaged and evicted data, repair, update and rollback.
