@@ -56,6 +56,10 @@ Escape.
 
 ## Fixes and regressions
 
+The four commits below identify the versions tested on the frontend audit branch.
+Release commit `af60ab0cb383b4f2bde7a2ac0437cfffb4e52993` incorporated the fixes
+and browser regressions in one snapshot. The measurements belong to the audit builds.
+
 | Commit    | Fix                                                                                                                                                                                                                         | Regression (red before, green after)                                                                                                                                     |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `8c31365` | Short landscape (≤ 500 px tall, ≥ 540 px wide): canvas full height on the left, tools in a column beside it with title and Apply fixed. Elsewhere the canvas never drops below 10rem. Desktop and portrait sizes unchanged. | `browser-mobile.mjs`: iPhone 13, iPhone SE, Pixel 7 landscape and 320×256 — canvas height, photo visible, a stroke lands, Apply in view. All four failed at 2 px before. |

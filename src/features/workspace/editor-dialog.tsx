@@ -8,6 +8,7 @@ export function EditorDialog({
   title,
   description,
   children,
+  actions,
   wide = false,
 }: {
   readonly open: boolean;
@@ -15,6 +16,9 @@ export function EditorDialog({
   readonly title: string;
   readonly description: string;
   readonly children: ReactNode;
+  /** Buttons beside Close in the head, such as a Guide. */
+  readonly actions?: ReactNode;
+  /** The tool-panel layout (Brush, Choose subject): tools on the left, canvas on the right. */
   readonly wide?: boolean;
 }) {
   const opener = useRef<HTMLElement | null>(null);
@@ -24,14 +28,7 @@ export function EditorDialog({
         <Dialog.Overlay className="shortcut-backdrop" />
         <Dialog.Content
           className={`shortcut-dialog editor-dialog${wide ? " brush-dialog" : ""}`}
-          onEscapeKeyDown={(e) => {
-            e.stopPropagation();
-            // Escape closes an open guide popover first, not the dialog (and its draft).
-            const popover = document.querySelector<HTMLElement>(".editor-dialog :popover-open");
-            if (!popover) return;
-            e.preventDefault();
-            popover.hidePopover();
-          }}
+          onEscapeKeyDown={(e) => e.stopPropagation()}
           onOpenAutoFocus={() => {
             opener.current =
               document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -50,15 +47,18 @@ export function EditorDialog({
                 {description}
               </Dialog.Description>
             </div>
-            <Dialog.Close asChild>
-              <Button
-                size="icon"
-                className="-me-2 -mt-1.5"
-                aria-label={`Close ${title.toLowerCase()}`}
-              >
-                <X className="size-4" aria-hidden="true" />
-              </Button>
-            </Dialog.Close>
+            <div className="editor-head-actions">
+              {actions}
+              <Dialog.Close asChild>
+                <Button
+                  size="icon"
+                  className="editor-close"
+                  aria-label={`Close ${title.toLowerCase()}`}
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </Button>
+              </Dialog.Close>
+            </div>
           </div>
           {children}
         </Dialog.Content>

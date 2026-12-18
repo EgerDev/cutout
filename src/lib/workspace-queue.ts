@@ -46,7 +46,7 @@ export function cancelProcessing(
       ids.has(entry.id) && (entry.status === "queued" || entry.status === "working")
         ? {
             ...entry,
-            status: "error" as const,
+            status: entry.resultBlob ? ("done" as const) : ("error" as const),
             error: "Stopped.",
             retryable: true,
             cancelled: true,

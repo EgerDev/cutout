@@ -7,7 +7,7 @@ import {
   presetPatch,
   uniqueNames,
   recordHistory,
-  historyBytes,
+  boundHistory,
   cycleInspect,
   aspectCanvas,
   trimCanvas,
@@ -88,8 +88,9 @@ test("history releases older large background images at its memory budget", () =
   const first = { a: { ...defaults, backgroundBlob: new Blob([new Uint8Array(33_000_000)]) } };
   const second = { a: { ...defaults, backgroundBlob: new Blob([new Uint8Array(33_000_000)]) } };
   const history = recordHistory(recordHistory([], first, "first", 0), second, "second", 1000);
-  assert.equal(history.length, 1);
-  assert.ok(historyBytes(history.map((entry) => entry.settings)) <= 64_000_000);
+  assert.deepEqual(boundHistory({}, history, []).past, history.slice(1));
+  const both = boundHistory({}, history.slice(0, 1), [second]);
+  assert.equal(both.past.length + both.future.length, 1, "past and future share the budget");
 });
 
 test("aspect presets size the canvas from the source and fit the subject", () => {

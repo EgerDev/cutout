@@ -2,6 +2,7 @@ import type { WorkspaceState, QueueItem } from "./workspace-types";
 import { removeBackgroundAuto } from "./removal-client";
 import { classifyError, messageFor } from "./errors";
 import { processable } from "./editor/canvas";
+import { revoke } from "./editor/resources";
 import { runtime } from "./workspace-runtime";
 export async function processQueueItem(
   token: number,
@@ -44,6 +45,7 @@ export async function processQueueItem(
       },
     });
     if (!alive()) return;
+    const previous = get().items.find((entry) => entry.id === item.id);
     const resultUrl = URL.createObjectURL(result.blob);
     set((state) => ({
       items: state.items.map((entry) =>
@@ -66,6 +68,7 @@ export async function processQueueItem(
           : entry,
       ),
     }));
+    if (previous?.resultUrl) revoke(previous.resultUrl);
   } catch (error) {
     if (!alive()) return;
     const classified = classifyError(error);
@@ -78,7 +81,12 @@ export async function processQueueItem(
     set((state) => ({
       items: state.items.map((entry) =>
         entry.id === item.id
-          ? { ...entry, status: "error", error: failure.message, retryable: failure.retryable }
+          ? {
+              ...entry,
+              status: entry.resultBlob ? "done" : "error",
+              error: failure.message,
+              retryable: failure.retryable,
+            }
           : entry,
       ),
       errorMessage: failure.message,

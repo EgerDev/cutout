@@ -516,3 +516,135 @@ test("WebKit 2d restoration only reaches live attachments and listeners are rele
     await browser.close();
   }
 });
+
+test("GPU compare keeps full detail after resizing and disposes detached WebGL contexts", async (t) => {
+  const browser = await launchGraphicsChrome();
+  try {
+    const page = await browser.newPage({ deviceScaleFactor: 1 });
+    await page.goto(new URL("manifest.webmanifest", appUrl).href);
+    const reports = await page.evaluate(async () => {
+      const { attachStageGpu } = await import("/src/lib/stage-gpu.ts");
+      const image = (color, width = 2400) => {
+        const src = document.createElement("canvas");
+        src.width = width;
+        src.height = 120;
+        const ctx = src.getContext("2d");
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, src.width, src.height);
+        return src;
+      };
+      const frame = {
+        result: image("blue"),
+        source: image("red"),
+        comparing: true,
+        peeking: false,
+        masking: false,
+        wipe: 0.5,
+      };
+      const reports = [];
+      for (const kind of ["webgpu", "webgl2"]) {
+        const canvas = document.createElement("canvas");
+        canvas.style.cssText = "width:320px;height:60px";
+        document.body.append(canvas);
+        const stage = await attachStageGpu(canvas, undefined, kind);
+        if (!stage) {
+          canvas.remove();
+          continue;
+        }
+        const copies = [];
+        const gl = kind === "webgl2" ? canvas.getContext("webgl2") : null;
+        const atlasLimit = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 8192;
+        const target = gl ?? GPUQueue.prototype;
+        const method = gl ? "texImage2D" : "copyExternalImageToTexture";
+        const original = target[method];
+        target[method] = function (...args) {
+          copies.push(gl ? args.at(-1).width : args[2].width);
+          return original.apply(this, args);
+        };
+        const subImage = gl?.texSubImage2D;
+        if (gl)
+          gl.texSubImage2D = function (...args) {
+            copies.push(args.at(-1).width);
+            return subImage.apply(this, args);
+          };
+        try {
+          const paint = (input = frame) => {
+            copies.length = 0;
+            if (!stage.paint(input)) throw Error(kind + " paint failed");
+            return copies.slice();
+          };
+          const small = paint();
+          canvas.style.width = "1200px";
+          const large = paint();
+          const repeated = paint();
+          frame.comparing = false;
+          const normal = paint();
+          frame.comparing = true;
+          paint();
+          const read = document.createElement("canvas");
+          read.width = canvas.width;
+          read.height = canvas.height;
+          const ctx = read.getContext("2d");
+          ctx.drawImage(canvas, 0, 0);
+          const pixel = (x) => [...ctx.getImageData(x, 20, 1, 1).data];
+          const pixels = [pixel(100), pixel(900)];
+          const tiny = { ...frame, source: image("red", 60), result: image("blue", 60) };
+          canvas.style.width = "320px";
+          paint(tiny);
+          canvas.style.width = "1200px";
+          const tinyResize = paint(tiny);
+          const replacing = gl && (await attachStageGpu(canvas, undefined, kind));
+          canvas.remove();
+          stage.destroy();
+          const stale = stage.paint(frame);
+          const replacementPaint = replacing?.paint(frame);
+          replacing?.destroy();
+          const retired = gl?.isContextLost();
+          reports.push({
+            kind,
+            atlasLimit,
+            small,
+            large,
+            repeated,
+            tinyResize,
+            normal,
+            pixels,
+            stale,
+            replacementPaint,
+            retired,
+          });
+        } finally {
+          target[method] = original;
+          if (gl) gl.texSubImage2D = subImage;
+          canvas.remove();
+          stage.destroy();
+        }
+      }
+      return reports;
+    });
+    assert.ok(
+      reports.some((r) => r.kind === "webgl2"),
+      "WebGL2 coverage required",
+    );
+    for (const r of reports) {
+      t.diagnostic(JSON.stringify(r));
+      assert.deepEqual(r.small, [640, 1280]);
+      assert.deepEqual(r.large, [2048, Math.min(r.atlasLimit, 4096)]);
+      assert.deepEqual(r.repeated, []);
+      assert.deepEqual(r.tinyResize, []);
+      assert.deepEqual(r.normal, [2048]);
+      assert.deepEqual(r.pixels, [
+        [255, 0, 0, 255],
+        [0, 0, 255, 255],
+      ]);
+      assert.equal(r.stale, false);
+      if (r.kind === "webgl2") {
+        assert.equal(r.replacementPaint, true);
+        assert.equal(r.retired, true);
+      }
+    }
+    if (!reports.some((r) => r.kind === "webgpu")) t.diagnostic("WebGPU unavailable");
+  } finally {
+    await browser.close();
+  }
+});

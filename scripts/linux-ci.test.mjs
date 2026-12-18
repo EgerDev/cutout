@@ -114,7 +114,7 @@ test("the real-model exclusion names the exact ten opt-in cases in the suite fil
   const suite = readFileSync(new URL("./browser-model-cache.mjs", import.meta.url), "utf8");
   for (const literal of [
     '["page", "worker"]',
-    '"onnx/model_fp16.onnx", "config.json", "preprocessor_config.json"',
+    '"ONNX weights", "config.json", "preprocessor_config.json"',
     "P1 real integrity: a fresh tampered JSON fails once with actionable non-retryable copy",
     '["disabled", "absent", "denied"]',
     "Cache Storage cannot bypass the download check",
@@ -122,7 +122,7 @@ test("the real-model exclusion names the exact ten opt-in cases in the suite fil
     assert.ok(suite.includes(literal), `suite file lost ${literal}`);
   assert.deepEqual(declared, [
     ...["page", "worker"].flatMap((realm) =>
-      ["onnx/model_fp16.onnx", "config.json", "preprocessor_config.json"].map(
+      ["ONNX weights", "config.json", "preprocessor_config.json"].map(
         (file) => `P1 real integrity: ${realm} heals tampered ${file}`,
       ),
     ),
@@ -640,13 +640,17 @@ test("the GitHub wrapper reports a WPE skip despite npm success and preserves np
   const summary = join(root, "summary.md");
   const log = join(root, "sample.log");
   const runner = fileURLToPath(new URL("./linux-ci-suite.sh", import.meta.url));
-  writeFileSync(join(root, "npm"), '#!/bin/sh\ncat "$SAMPLE_LOG"\nexit "$SAMPLE_EXIT"\n', {
-    mode: 0o755,
-  });
-  const run = (sample, exit) => {
+  writeFileSync(
+    join(root, "npm"),
+    '#!/bin/sh\nif [ "$1" = run ] && [ "$2" = test:advanced ] && [ "$RUN_REAL_MODELS" != 1 ]; then exit 18; fi\ncat "$SAMPLE_LOG"\nexit "$SAMPLE_EXIT"\n',
+    {
+      mode: 0o755,
+    },
+  );
+  const run = (sample, exit, suite = ["mobile"]) => {
     writeFileSync(log, sample);
     writeFileSync(summary, "");
-    const result = spawnSync("bash", [runner, "mobile"], {
+    const result = spawnSync("bash", [runner, ...suite], {
       cwd: fileURLToPath(new URL("../", import.meta.url)),
       encoding: "utf8",
       env: {
@@ -673,6 +677,10 @@ test("the GitHub wrapper reports a WPE skip despite npm success and preserves np
   const failure = run(clean, 17);
   assert.equal(failure.status, 17);
   assert.match(failure.summary, /incomplete \(command exit 17\)/);
+  const realModels = ["advanced", "--real-models"];
+  assert.equal(run(clean, 0, realModels).status, 1);
+  const passed = REAL_MODEL_EXCLUSION.cases.map((name, i) => `ok ${i + 1} - ${name}`).join("\n");
+  assert.equal(run(`${passed}\n${clean.replaceAll(" 1", " 10")}`, 0, realModels).status, 0);
 });
 
 test("saved real-model logs require exactly one named pass per integrity case", () => {

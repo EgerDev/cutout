@@ -42,8 +42,10 @@ export function DownloadMenu({
         onClick={() => onPick(format)}
       >
         {saved && !busy ? <Check aria-hidden="true" /> : <Download aria-hidden="true" />}
-        <span>{label}</span>
-        <span className="download-format">{formatLabel(format)}</span>
+        <span className="download-label">
+          <span>{label}</span>
+          <span className="download-format">{formatLabel(format)}</span>
+        </span>
       </Button>
       <Menu.Root>
         <Menu.Trigger asChild>
@@ -73,21 +75,23 @@ export function DownloadMenu({
               <Menu.Item
                 key={value}
                 className="download-option"
+                data-current={value === format || undefined}
                 aria-label={formatLabel(value)}
                 onSelect={() => onPick(value)}
               >
-                <span className="font-medium">{formatLabel(value)}</span>
-                <span className="ms-auto text-xs text-muted">{formatTrait(value)}</span>
+                <span className="download-name">{formatLabel(value)}</span>
+                <span className="download-trait">{formatTrait(value)}</span>
                 <Check
                   aria-hidden="true"
                   className={cn("size-4", value !== format && "invisible")}
                 />
               </Menu.Item>
             ))}
+            {onVector ? <Menu.Separator className="download-separator" /> : null}
             {onVector ? (
               <Menu.Item className="download-option" aria-label="SVG" onSelect={onVector}>
-                <span className="font-medium">SVG</span>
-                <span className="ms-auto text-xs text-muted">Vector · flat art</span>
+                <span className="download-name">SVG</span>
+                <span className="download-trait">Vector · flat art</span>
                 <Check aria-hidden="true" className="invisible size-4" />
               </Menu.Item>
             ) : null}

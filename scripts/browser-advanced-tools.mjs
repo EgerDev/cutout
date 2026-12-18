@@ -7,14 +7,15 @@ const verifiedAppUrl = (await requireCutout(appCandidates("http://127.0.0.1:8080
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { launchChrome } from "./chrome.mjs";
+import { webkit } from "playwright";
 import { ENHANCE_WITHDRAWN_MESSAGE } from "../src/lib/model-notices.ts";
 import { openEnhanceGate } from "./enhance-gate.mjs";
 
 let browser, page;
 const url = verifiedAppUrl;
 const base = process.env.MODULE_URL ?? verifiedAppUrl;
-beforeEach(async () => {
-  browser = await launchChrome();
+beforeEach(async (t) => {
+  browser = t.name.startsWith("WebKit ") ? await webkit.launch() : await launchChrome();
   page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await page.goto(url);
 });
@@ -434,6 +435,116 @@ test("blur and depth-aware settings publish different rendered pixels without do
     "Disabling depth restores the same plain blur",
   );
 });
+
+test("WebKit wide blur averages the surrounding plate as well as its centre", async () => {
+  await page.goto(new URL("manifest.webmanifest", url).href);
+  const red = await page.evaluate(async (base) => {
+    const { renderCanvas } = await import(`${base}/src/lib/editor/render.ts`);
+    const { defaults } = await import(`${base}/src/lib/editor/model.ts`);
+    const c = document.createElement("canvas");
+    c.width = c.height = 32;
+    const ctx = c.getContext("2d");
+    const png = () => new Promise((resolve) => c.toBlob(resolve));
+    const result = await png();
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 32, 32);
+    ctx.fillStyle = "#273b51";
+    ctx.fillRect(8, 8, 16, 16);
+    const source = new File([await png()], "wide-blur.png", { type: "image/png" });
+    const view = await renderCanvas({
+      result,
+      source,
+      settings: { ...defaults, background: { type: "blur" }, blurAmount: 28 },
+    });
+    return view.getContext("2d").getImageData(16, 16, 1, 1).data[0];
+  }, base);
+  // The square covers about a third of the zoomed plate. Sampling its centre alone returns 39.
+  assert.ok(red >= 150 && red <= 210, `wide blur yielded red ${red}`);
+});
+
+for (const engine of ["Chromium", "WebKit"]) {
+  test(`${engine} blur, depth and shadow softness change pixels across a hard edge`, async (t) => {
+    await page.goto(new URL("manifest.webmanifest", url).href);
+    await page.route("**/src/lib/transformers.ts*", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: `export function transformers() { return {env:{}, RawImage:{fromBlob: async () => ({ width:160,height:80 })},
+        pipeline:async () => async () => ({depth:{width:2,height:4,data:new Uint8Array([255,255,255,255,0,0,0,0])}}) }; }`,
+      }),
+    );
+    const report = await page.evaluate(async (base) => {
+      const { renderCanvas } = await import(`${base}/src/lib/editor/render.ts`);
+      const { paintShadow } = await import(`${base}/src/lib/editor/shadow.ts`);
+      const { defaults } = await import(`${base}/src/lib/editor/model.ts`);
+      const canvas = document.createElement("canvas");
+      canvas.width = 160;
+      canvas.height = 80;
+      const ctx = canvas.getContext("2d");
+      const png = () => new Promise((resolve) => canvas.toBlob(resolve));
+      const result = await png();
+      ctx.fillRect(0, 0, 80, 80);
+      ctx.fillStyle = "white";
+      ctx.fillRect(80, 0, 80, 80);
+      const source = new File([await png()], "edge.png", { type: "image/png" });
+      const samples = async (blurAmount, blurDepth) => {
+        const view = await renderCanvas({
+          source,
+          result,
+          settings: { ...defaults, background: { type: "blur" }, blurAmount, blurDepth },
+        });
+        const context = view.getContext("2d");
+        const get = (y) => context.getImageData(84, y, 1, 1).data[0];
+        const values = [get(24), get(55)];
+        view.width = view.height = 0;
+        return values;
+      };
+      const shadows = {};
+      const silhouette = document.createElement("canvas");
+      silhouette.width = silhouette.height = 32;
+      silhouette.getContext("2d").fillRect(0, 0, 32, 32);
+      for (const kind of ["contact", "cast", "silhouette"]) {
+        const sample = (softness) => {
+          ctx.clearRect(0, 0, 160, 80);
+          paintShadow(
+            ctx,
+            { x: 56, y: 20, width: 48, height: 24 },
+            80,
+            {
+              ...defaults,
+              shadow: true,
+              shadowKind: kind === "contact" ? "contact" : "cast",
+              shadowSilhouette: kind === "silhouette",
+              shadowDistance: 0,
+              shadowSpread: 0,
+              shadowOpacity: 100,
+              shadowSoftness: softness,
+            },
+            silhouette,
+          );
+          const alpha = (y) => ctx.getImageData(80, y, 1, 1).data[3];
+          return [alpha(kind === "silhouette" ? 40 : 44), alpha(48)];
+        };
+        shadows[kind] = [sample(0), sample(12)];
+      }
+      return {
+        filter: "filter" in ctx,
+        sharp: await samples(0, false),
+        plain: await samples(12, false),
+        depth: await samples(12, true),
+        shadows,
+      };
+    }, base);
+    t.diagnostic(JSON.stringify(report));
+    assert.deepEqual(report.sharp, [255, 255]);
+    assert.ok(report.plain.every((pixel) => pixel > 125 && pixel < 240));
+    assert.ok(report.depth[0] > report.depth[1] + 12, "the near side retains a sharper edge");
+    assert.ok(Math.abs(report.depth[1] - report.plain[1]) <= 2);
+    for (const [hard, soft] of Object.values(report.shadows)) {
+      assert.ok(hard[0] > soft[0] + 30, "softening reduces opacity at the centre");
+      assert.ok(soft[1] > hard[1] + 3, "softening spreads colour beyond the hard edge");
+    }
+  });
+}
 
 test("cast silhouettes use subject bounds when the original has transparent margins", async () => {
   // Given identical square subjects, one tightly cropped and one with transparent margins.

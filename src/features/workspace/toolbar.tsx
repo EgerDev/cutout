@@ -78,16 +78,17 @@ export function Toolbar({
     },
   ];
 
+  // Three groups: view (Compare), output (Copy, Download), panels (Adjust, Info).
   return (
     <div
       role="toolbar"
       aria-label="Image actions"
       data-compact={mobile || undefined}
-      className="toolbar-dock float-widget z-30 bg-float shadow-[var(--shadow-float)]"
+      className="toolbar-dock float-widget z-30 bg-float"
     >
-      {items.slice(0, 2).map((item) => (
-        <ToolButton key={item.key} item={item} mobile={mobile} />
-      ))}
+      <ToolButton item={items[0]!} mobile={mobile} />
+      <span className="dock-divider" aria-hidden="true" />
+      <ToolButton item={items[1]!} mobile={mobile} className="dock-copy" />
       <DownloadMenu
         busy={exporting}
         format={format}
@@ -97,6 +98,7 @@ export function Toolbar({
         onPick={onDownload}
         onVector={onVector}
       />
+      <span className="dock-divider" aria-hidden="true" />
       {items.slice(2).map((item) => (
         <ToolButton key={item.key} item={item} mobile={mobile} />
       ))}
@@ -107,6 +109,7 @@ export function Toolbar({
 function ToolButton({
   item,
   mobile,
+  className,
 }: {
   item: {
     key: string;
@@ -118,12 +121,14 @@ function ToolButton({
     disabled?: boolean;
   };
   mobile: boolean;
+  className?: string;
 }) {
+  // An open panel shows as a pressed surface, not a second primary button beside Download.
   return (
     <Button
-      variant={item.active ? "primary" : "ghost"}
+      variant="ghost"
       size="sm"
-      className={cn("dock-tool", item.flash && "is-flash")}
+      className={cn("dock-tool", item.flash && "is-flash", className)}
       onClick={item.onClick}
       disabled={Boolean(item.disabled)}
       aria-pressed={item.active}

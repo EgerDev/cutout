@@ -2,6 +2,14 @@
 
 On this M4 Mac mini, the 1024 × 1365 tabby finished in **8.06 s with BiRefNet Lite/WebGPU** and **9.24 s with ISNet/WASM** from fresh profiles. Five same-page repeats took a median **4.41 s** and **5.33 s**, respectively. The first cut fetched model files. Returning cuts reused those files, including a cut with Chrome offline after an online page reload.
 
+## November 30 development checks
+
+The baseline was `e1e4f09d2ac2b002ccdde2b8cc453419fc9c0ae3`. The edited tree had no recorded revision or source digest. The warm tabby comparison always measured the baseline first, so build and run order were confounded. Separate alternating first-cut and three-photo batch checks used different workloads. The November 30 runs cannot establish a removal or export speedup for a release.
+
+For a removal comparison, use two clean, identified builds with the [reproduction procedure](#reproduction) below. Give the runner each build’s URL, commit and checkout. Use the same pinned model, provider, cache conditions, fixture and warmup count on both sides. The runner alternates pair order, checks the served bytes and records the result hashes.
+
+For the unedited PNG case, start a Vite development server from each revision. Run `node scripts/benchmark/png-export.mjs <server-url>` from the checkout containing the runner, alternating server order between pairs. The probe draws the bundled sample onto a transparent 3000 × 4000 canvas and sets the size limit to the encoded PNG size rounded up to a decimal KB. It reports seven encoder calls after one warmup. Fixture creation and saving to disk are outside the timing. Record both commit IDs, the browser version and host with the samples.
+
 ## Build and host
 
 Measured 2026-11-27 Pacific. Cutout 0.1.0 source commit `3b18556a3f67658849967cd1350c47859dc2b0e9`, Node 24.22.0, Playwright 1.63.0 and headless native Chrome 157.0.8103.40. Mac mini Mac16,10, Apple M4 (4 performance and 6 efficiency CPU cores, 10 GPU cores), 16 GB unified memory, macOS 27.0.1 build 26A434. Loopback production Nitro server, 1350 × 940 desktop viewport, cross-origin isolated, default Hugging Face host, Auto quality and original-size outputs.
@@ -73,7 +81,8 @@ After a reload with the server online, disabling network access and selecting th
 Build in a clean checkout of the measured source commit and note its absolute path as `BUILD_DIR`. The benchmark verifies the served build on both sides of the same-build lane. The corpus manifest records each relative input and alpha path, dimensions, license and SHA-256. Keep the output directory outside the checkout. [Manifest builder](../../scripts/benchmark/build-corpus-manifest.mjs) · [Fixture IDs](QUALITY_BENCHMARKS.md)
 
 ```sh
-npm ci
+npm ci --ignore-scripts
+node scripts/patch-dependencies.mjs
 npm run build
 NITRO_HOST=127.0.0.1 NITRO_PORT=18453 npm start
 ```
@@ -116,7 +125,7 @@ For lifetime checks, scope a fresh Chrome process tree by its dedicated browser 
 
 ## Edge-edit implementation comparison
 
-A separate native Node 24.22.0 probe on the M4 compared the actual `shiftAlpha` and transparent-RGB cleanup functions at `3b18556` and `e6f5e20`. The 4000 × 3000 RGBA fixture used RGB (86,64,100) throughout, alpha 255 where 990 < x < 3000 and 700 < y < 2500, and alpha 0 elsewhere. Four pairs alternated version order. Each timed operation received a fresh copy. SHA-256 matched between implementations at every radius on all four pairs.
+A separate native Node 24.22.0 probe on the M4 compared the actual `shiftAlpha` and transparent-RGB cleanup functions at baseline `3b18556` and release-preparation commit `e6f5e20c7b4464d0b105d48ee4dc7a110f063ce2`. Release commit `af60ab0` contains the same `shiftAlpha`, `slideExtreme` and `zeroRgbIfTransparent` implementations. The 4000 × 3000 RGBA fixture used RGB (86,64,100) throughout, alpha 255 where 990 < x < 3000 and 700 < y < 2500, and alpha 0 elsewhere. Four pairs alternated version order. Each timed operation received a fresh copy. SHA-256 matched between implementations at every radius on all four pairs.
 
 | Signed radius | Baseline median | Revised median |
 | ------------- | --------------: | -------------: |

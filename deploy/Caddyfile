@@ -22,6 +22,8 @@
   # The app sends CSP, COOP/COEP, X-Frame-Options, Permissions-Policy and the rest
   # itself (server/headers.ts), so a deployment without Caddy gets them too.
   header {
+    # Apply these after the upstream headers even if the deletion rules below change.
+    defer
     # Add `; includeSubDomains` (and later `; preload`) only once every subdomain of
     # this domain serves HTTPS: browsers then refuse plain HTTP on all of them.
     Strict-Transport-Security "max-age=31536000"

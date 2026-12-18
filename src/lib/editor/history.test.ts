@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { editorActions, editorDefaults, type Get, type Set } from "./state.ts";
 import * as model from "./model.ts";
-const { boundFuture, defaults, recordHistory, shareBackgrounds } = model;
+const { defaults, shareBackgrounds } = model;
 
 test("jumpBack undoes several steps at once and leaves them redo-able in order", () => {
   let state: Record<string, unknown> = {
@@ -37,15 +37,13 @@ test("jumpBack undoes several steps at once and leaves them redo-able in order",
 const MB = 1_000_000;
 const big = (mb: number) => new Blob([new Uint8Array(mb * MB)]);
 
-test("one settings map over the byte budget still keeps its newest undo and redo step", () => {
+test("large live backgrounds leave the undo and redo budget available for edits", () => {
   // Three images, each with its own 25 MB background: one map is 75 MB on its own.
   const map = {
     a: { ...defaults, backgroundBlob: big(25) },
     b: { ...defaults, backgroundBlob: big(25) },
     c: { ...defaults, backgroundBlob: big(25) },
   };
-  assert.equal(recordHistory([], map, "a:feather", 0).length, 1);
-  assert.equal(boundFuture([map, map]).length, 1);
 
   let state: Record<string, unknown> = {
     ...editorDefaults,
@@ -61,8 +59,10 @@ test("one settings map over the byte budget still keeps its newest undo and redo
   const actions = editorActions(get, set);
   Object.assign(state, actions);
   const feather = () => (state.settings as Record<string, typeof defaults>).a!.feather;
+  actions.changeEdit({ choke: 1 });
+  actions.changeEdit({ choke: 2 });
   actions.changeEdit({ feather: 4 }, "feather");
-  assert.ok((state.past as unknown[]).length >= 1, "the edit can be undone");
+  assert.equal((state.past as unknown[]).length, 3);
   actions.undo();
   assert.equal(feather(), 0);
   assert.ok((state.future as unknown[]).length >= 1, "the undo can be redone");

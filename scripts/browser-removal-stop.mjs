@@ -241,6 +241,59 @@ test("Retry right after Stop waits for a removal that ignored the stop, and keep
   }
 });
 
+test("autosave and reload keep the last good cutout and a stopped reprocess in Maximum mode", async () => {
+  const { page, close } = await open(["resolve", "hang"]);
+  try {
+    await upload(page, 1);
+    await page.getByRole("button", { name: "Download PNG", exact: true }).waitFor();
+    const cutout = () =>
+      page.evaluate(async () => {
+        const { items, activeId, settings, removalMode } =
+          window.__cutoutTest.useWorkspace.getState();
+        const item = items.find((entry) => entry.id === activeId);
+        return {
+          removalMode,
+          feather: settings[activeId].feather,
+          result:
+            item.resultBlob && Array.from(new Uint8Array(await item.resultBlob.arrayBuffer())),
+        };
+      });
+    await page.evaluate(() => {
+      const state = window.__cutoutTest.useWorkspace.getState();
+      state.setRemovalMode("maximum");
+      state.setFeather(3);
+      state.reprocessActive();
+    });
+    await page.waitForFunction(() => globalThis.__cut.calls.length === 2);
+    const previous = await cutout();
+    assert.ok(previous.result?.length);
+    assert.deepEqual([previous.removalMode, previous.feather], ["maximum", 3]);
+    await page.getByRole("button", { name: "Save workspace", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Saved workspace" });
+    await dialog.getByRole("button", { name: "Enable local autosave" }).click();
+    await dialog.getByText("Saved on this device.", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await armed(page, "Stop removing the background");
+    await page.getByRole("button", { name: "Stop removing the background", exact: true }).click();
+    await armed(page, "Retry");
+    await page.getByRole("button", { name: "Download PNG", exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Saved? workspace$/ }).click();
+    await dialog.getByText("Saved on this device.", { exact: true }).waitFor();
+    assert.deepEqual(await cutout(), previous);
+
+    await page.reload();
+    await page.getByRole("button", { name: "Saved workspace", exact: true }).click();
+    await dialog.getByRole("button", { name: "Resume saved workspace" }).click();
+    await armed(page, "Retry");
+    await page.getByRole("button", { name: "Download PNG", exact: true }).waitFor();
+    assert.equal(await summary(page), "Reprocess stopped");
+    assert.deepEqual(await cutout(), previous);
+    assert.deepEqual(await calls(page), []);
+  } finally {
+    await close();
+  }
+});
+
 test("the progress bar eases to each value, and steps under reduced motion", async () => {
   const { page, close } = await open(["hang"]);
   try {

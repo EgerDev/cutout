@@ -190,8 +190,10 @@ function installDriver() {
       record: localStorage.getItem("cutout:removal-webgpu-failure:v1"),
     };
   }
-  const collect = (progress) => (p) =>
+  const collect = (progress) => (p) => {
     progress.push({ stage: p.stage, progress: p.progress, message: p.message });
+    if (p.message === "Preparing remover · only needed once") globalThis.__sawModelProgress = true;
+  };
   // A missing client provenance API is reported as data (so the row can assert on it), never as a TypeError here.
   const clientProvenance = (client) => ({
     clientProvApi: typeof client?.lastRemovalProvenance,
@@ -251,9 +253,10 @@ function installDriver() {
         const refined = o.viaClient
           ? await (await import("/src/lib/removal-client.ts")).refineCropsAuto(source, base, boxes)
           : await (await import("/src/lib/engine.ts")).refineWithUserCrops(source, base, boxes, {});
-        out.sameBase = refined === base;
-        out.digest = await sha(refined);
-        if (o.hist) out.hist = await histogram(refined, o.hist, o.tolerance ?? 3);
+        out.sameBase = refined.blob === base;
+        out.refinements = refined.refinements;
+        out.digest = await sha(refined.blob);
+        if (o.hist) out.hist = await histogram(refined.blob, o.hist, o.tolerance ?? 3);
       } catch (error) {
         out.error = await describe(error, undefined, false);
       }
@@ -2087,23 +2090,37 @@ test("S3-A-ENGINE-01: device loss respawns the worker once; the page requires re
   }
 });
 
-test("C06: page and worker warmups yield a stalled download to a real job", async () => {
+test("C06: page and worker cuts reuse an active model download", async () => {
   const load = async (call) => {
-    if (call.kind === "model" && call.attempt === 1) {
-      call.emit("warmup-stalled");
-      await new Promise(() => {});
-    }
+    if (call.kind !== "model") return;
+    call.progress({ status: "progress", file: call.file, progress: 25 });
+    call.emit("warmup-progressing");
+    await fetch("/__test-warmup-release");
+    call.progress({ status: "progress", file: call.file, progress: 75 });
   };
   for (const viaClient of [false, true]) {
     await withRow({ adapter: "fake", page: { load }, worker: { load } }, async (row) => {
+      await row.context.route("**/__test-warmup-release", async (route) => {
+        await row.page.waitForFunction(() => globalThis.__sawModelProgress);
+        await route.fulfill({ body: "ready" });
+      });
       const warmup = row.warm({ viaClient });
       await row.page.waitForFunction(() =>
-        globalThis.__fakeTf?.some((event) => event.type === "warmup-stalled"),
+        globalThis.__fakeTf?.some((event) => event.type === "warmup-progressing"),
       );
       const job = viaClient ? await row.auto() : await row.run();
       assert.equal(job.error, undefined);
       assert.equal(job.provider, "webgpu");
-      assert.equal((await warmup).error?.name, "AbortError");
+      assert.equal((await warmup).settled, true);
+      assert.ok(
+        job.progress.some((tick) => tick.message === "Preparing remover · only needed once"),
+      );
+      assert.equal(
+        (await row.log()).filter(
+          (event) => event.type === "from_pretrained" && event.kind === "model",
+        ).length,
+        1,
+      );
     });
   }
 });

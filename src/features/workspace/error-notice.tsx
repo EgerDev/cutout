@@ -11,7 +11,7 @@ export function ErrorNotice({ message }: { message: string }) {
       className="absolute top-[max(4.75rem,calc(env(safe-area-inset-top)+3.25rem))] left-1/2 z-50 flex w-[min(92vw,24rem)] -translate-x-1/2 items-center gap-2 rounded-[18px] bg-float px-4 py-2 text-sm shadow-[var(--shadow-float)]"
     >
       <p className="min-w-0 flex-1 text-center">{message}</p>
-      {active?.status === "error" && active.retryable !== false && active.error === message ? (
+      {active?.error === message && !active.cancelled && active.retryable !== false ? (
         <button
           ref={focusNextOnRemove}
           type="button"

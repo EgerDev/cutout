@@ -7,6 +7,7 @@ export type StillItem = Readonly<{
   displayWidth?: number;
   displayHeight?: number;
   description: Uint8Array | null;
+  colorSpace?: VideoColorSpaceInit;
   data: Uint8Array;
   channels: 1 | 3;
 }>;
@@ -127,15 +128,32 @@ function clap(item: StillItem) {
   return box("clap", bytes);
 }
 
-function colr() {
+type Nclx = { primaries: number; transfer: number; matrix: number; fullRange: boolean };
+
+function colr({ primaries, transfer, matrix, fullRange }: Nclx) {
   const body = new Uint8Array(11);
   body.set(fourcc("nclx"), 0);
   const view = new DataView(body.buffer);
-  view.setUint16(4, 1);
-  view.setUint16(6, 13);
-  view.setUint16(8, 1);
-  body[10] = 0;
+  view.setUint16(4, primaries);
+  view.setUint16(6, transfer);
+  view.setUint16(8, matrix);
+  body[10] = fullRange ? 0x80 : 0;
   return box("colr", body);
+}
+
+const primaries = { bt709: 1, bt470bg: 5, smpte170m: 6, bt2020: 9, smpte432: 12 };
+const transfers = { bt709: 1, smpte170m: 6, linear: 8, "iec61966-2-1": 13, pq: 16, hlg: 18 };
+const matrices = { rgb: 0, bt709: 1, bt470bg: 5, smpte170m: 6, "bt2020-ncl": 9 };
+
+function hevcColorSpace(space?: VideoColorSpaceInit): Nclx | undefined {
+  // With no reported range, leave the HEVC bitstream as the only source of colour information.
+  if (typeof space?.fullRange !== "boolean") return;
+  return {
+    primaries: (space.primaries && primaries[space.primaries]) || 2,
+    transfer: (space.transfer && transfers[space.transfer]) || 2,
+    matrix: space.matrix ? (matrices[space.matrix] ?? 2) : 2,
+    fullRange: space.fullRange,
+  };
 }
 
 function auxC() {
@@ -145,13 +163,14 @@ function auxC() {
 function codecConfig(item: StillItem) {
   if (item.type === "hvc1") {
     if (!item.description?.length) throw new Error("HEIC encoder did not return a codec config.");
-    return box("hvcC", item.description);
+    return { config: box("hvcC", item.description), color: hevcColorSpace(item.colorSpace) };
   }
-  return box("av1C", av1c(item));
+  const { config, color } = av1Config(item);
+  return { config: box("av1C", config), color };
 }
 
 /** AV1 §5.5 sequence header -> AV1-ISOBMFF §2.3 configuration, never a size guess. */
-function av1c(item: StillItem): Uint8Array {
+function av1Config(item: StillItem) {
   const data = item.data;
   for (let offset = 0; offset < data.length;) {
     const header = data[offset++]!;
@@ -289,40 +308,39 @@ function av1c(item: StillItem): Uint8Array {
           ),
         },
       );
-    return Uint8Array.of(
-      0x81,
-      (profile << 5) | level,
-      (tier << 7) |
-        (high << 6) |
-        (twelve << 5) |
-        (mono << 4) |
-        (subX << 3) |
-        (subY << 2) |
-        position,
-      0,
-    );
+    return {
+      config: Uint8Array.of(
+        0x81,
+        (profile << 5) | level,
+        (tier << 7) |
+          (high << 6) |
+          (twelve << 5) |
+          (mono << 4) |
+          (subX << 3) |
+          (subY << 2) |
+          position,
+        0,
+      ),
+      color: { primaries, transfer, matrix, fullRange: Boolean(fullRange) },
+    };
   }
   throw new Error("AVIF encoder did not return an AV1 sequence header.");
 }
 
-function ipco(items: readonly StillItem[]) {
-  const parts: Uint8Array[] = [];
-  for (const item of items) {
-    parts.push(codecConfig(item), ispe(item.width, item.height), pixi(item.channels));
-    if (item.channels === 3) parts.push(colr());
-    else parts.push(auxC());
-    if (needsCrop(item)) parts.push(clap(item));
-  }
-  return box("ipco", concat(parts));
+function itemProperties(item: StillItem) {
+  const { config, color } = codecConfig(item);
+  const parts = [config, ispe(item.width, item.height), pixi(item.channels)];
+  if (item.channels === 1) parts.push(auxC());
+  else if (color) parts.push(colr(color));
+  if (needsCrop(item)) parts.push(clap(item));
+  return parts;
 }
 
-function ipma(items: readonly StillItem[]) {
+function ipma(properties: readonly Uint8Array[][]) {
   const rows: Uint8Array[] = [];
   let property = 1;
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    if (!item) continue;
-    const count = needsCrop(item) ? 5 : 4;
+  for (const [index, parts] of properties.entries()) {
+    const count = parts.length;
     const assoc = new Uint8Array(3 + count);
     const view = new DataView(assoc.buffer);
     view.setUint16(0, index + 1);
@@ -333,7 +351,7 @@ function ipma(items: readonly StillItem[]) {
     }
     rows.push(assoc);
   }
-  return fullBox("ipma", 0, 0, concat([u32(items.length), ...rows]));
+  return fullBox("ipma", 0, 0, concat([u32(properties.length), ...rows]));
 }
 
 function iloc(items: readonly StillItem[], mdatStart: number) {
@@ -371,11 +389,12 @@ function distinctAlphaConfig(color: StillItem, alpha: StillItem): StillItem {
 
 export function muxHeif(kind: "heic" | "avif", color: StillItem, alpha: StillItem | null): Blob {
   const items = alpha ? [color, distinctAlphaConfig(color, alpha)] : [color];
+  const properties = items.map(itemProperties);
   const payload = concat(items.map((item) => item.data));
   const after = concat([
     iinf(items),
     iref(Boolean(alpha)),
-    box("iprp", concat([ipco(items), ipma(items)])),
+    box("iprp", concat([box("ipco", concat(properties.flat())), ipma(properties)])),
   ]);
   const before = concat([hdlr(), pitm(1)]);
   const ilocBytes = 16 + items.length * 14;

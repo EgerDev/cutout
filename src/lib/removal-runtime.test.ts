@@ -599,7 +599,7 @@ test("Q4 (g): a route flip releases the warmed webgpu model before loading wasm"
     h.runtime.usePrimary(await h.runtime.automaticRoute(), {}, () => undefined),
   );
   assert.equal(h.count("birefnet:webgpu"), 1);
-  rememberGpuFailure("gpu-mask", null);
+  rememberGpuFailure();
   assert.equal(readGpuFailure(null), true);
   await h.runtime.exclusive(undefined, async () => {
     const route = await h.runtime.automaticRoute();
@@ -711,7 +711,7 @@ test("C06 cross-target: cancellation evicts the pending load; switching targets 
   await until(() => h.count("birefnet:webgpu") === 1);
   controller.abort(reason);
   await assert.rejects(job, (error) => error === reason);
-  rememberGpuFailure("gpu-mask", null);
+  rememberGpuFailure();
   const next = h.runtime.exclusive(undefined, async () =>
     h.runtime.usePrimary(await h.runtime.automaticRoute(), {}, (engine) => engine.provider),
   );
@@ -1294,7 +1294,7 @@ test("Q10: the route table (adapter x memory x record x memo) gives the exact mo
           clearRemovalFailureRecords(null);
           stubNavigator(memory === undefined ? {} : { deviceMemory: memory });
           await inducedMemo(memo);
-          if (record) rememberGpuFailure("gpu-mask", null);
+          if (record) rememberGpuFailure();
           const h = harness({ gpu: adapter });
           const route = await h.runtime.automaticRoute();
           const label = `adapter=${adapter} memory=${memory} record=${record} memo=${memo}`;
@@ -1488,7 +1488,7 @@ test("no-f16 WebGPU respects the GPU-failure and load-failure memos", async () =
   for (const failure of ["gpu", "network", "init"] as const) {
     clearRemovalFailureRecords(null);
     stubNavigator({ deviceMemory: 8 });
-    if (failure === "gpu") rememberGpuFailure("gpu-mask", null);
+    if (failure === "gpu") rememberGpuFailure();
     else await inducedMemo(failure);
     const runtime = createRemovalRuntime({ adapter: async () => ({}), fp16: async () => false });
     assert.deepEqual(await runtime.automaticRoute(), {

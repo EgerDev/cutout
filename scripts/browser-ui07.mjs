@@ -159,12 +159,18 @@ async function closeDialog(page) {
 }
 async function save(page, pause = true) {
   const d = await dialog(page);
+  const confirm = (question) => {
+    assert.match(question.message(), /Replace the saved workspace/);
+    return question.accept();
+  };
+  page.on("dialog", confirm);
   await d.getByRole("button", { name: /Enable local autosave|Save now/, exact: true }).click();
   await d.getByText("Saved on this device.", { exact: true }).waitFor();
+  page.off("dialog", confirm);
   assert.ok(
     await page.evaluate(async () => {
       const db = await new Promise((resolve, reject) => {
-        const r = indexedDB.open("cutout-workspace", 1);
+        const r = indexedDB.open("cutout-workspace");
         r.onsuccess = () => resolve(r.result);
         r.onerror = () => reject(r.error);
       });
@@ -174,10 +180,22 @@ async function save(page, pause = true) {
           r.onsuccess = () => resolve(r.result);
           r.onerror = () => reject(r.error);
         });
+        const parts = await Promise.all(
+          stored.items
+            .flatMap((i) => [i.source, i.result])
+            .map(
+              (key) =>
+                new Promise((resolve, reject) => {
+                  const r = db.transaction("sessions").objectStore("sessions").get(key);
+                  r.onsuccess = () => resolve(r.result);
+                  r.onerror = () => reject(r.error);
+                }),
+            ),
+        );
         return (
-          stored.items.every((i) => i.source instanceof Blob && i.result instanceof Blob) &&
-          (await stored.items[0].source.arrayBuffer()).byteLength > 0 &&
-          (await stored.items[0].result.arrayBuffer()).byteLength > 0
+          parts.every((part) => part instanceof Blob) &&
+          (await parts[0].arrayBuffer()).byteLength > 0 &&
+          (await parts[1].arrayBuffer()).byteLength > 0
         );
       } finally {
         db.close();
@@ -248,7 +266,7 @@ async function exportFile(page, kind) {
   const file = await download;
   assert.equal(await file.failure(), null);
   if (kind !== "download") await closeDialog(page);
-  await guard(page, false, `${kind} actual export marks its results saved`);
+  await guard(page, kind === "sheet", `${kind} download provenance`);
 }
 
 test("UI-07 setup reports refused ingestion without waiting for an absent toolbar", async () =>
@@ -382,7 +400,7 @@ for (const engine of ["chromium", "webkit"]) {
       await save(page);
       await page.evaluate(async () => {
         window.foreignDb = await new Promise((resolve, reject) => {
-          const r = indexedDB.open("cutout-workspace", 1);
+          const r = indexedDB.open("cutout-workspace");
           r.onsuccess = () => resolve(r.result);
           r.onerror = () => reject(r.error);
         });
@@ -483,7 +501,7 @@ for (const engine of ["chromium", "webkit"]) {
         IDBFactory.prototype.deleteDatabase = window.nativeDelete;
       });
       await guard(page, false, "eventual error preserves the still-stored local copy");
-      assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), "1");
+      assert.ok(await page.evaluate(() => localStorage.getItem("cutout.saved")));
       await closeDialog(page);
       await clear(page);
       await guard(page, true, "a later native success still invalidates");
@@ -496,14 +514,18 @@ for (const engine of ["chromium", "webkit"]) {
         await exportFile(page, kind);
         await save(page);
         await clear(page);
-        await guard(page, false, "deletion preserves independent external provenance");
+        await guard(
+          page,
+          kind === "sheet",
+          "deletion preserves independent full-resolution exports",
+        );
         await edit(page, { feather: 3 });
         await guard(page, true);
         await save(page);
         await clear(page);
         await guard(page, true, "older external settings cannot cover a locally saved edit");
         await page.evaluate(() => window.__cutoutTest.useWorkspace.getState().undo());
-        await guard(page, false, "undo to exported settings remains externally saved");
+        await guard(page, kind === "sheet", "undo restores the original export provenance");
       }));
   }
 

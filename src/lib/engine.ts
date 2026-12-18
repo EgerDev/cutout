@@ -11,7 +11,6 @@ import {
   cutoutByFlood,
   cutoutGraphic,
   looksAlreadyTransparent,
-  opaqueFraction,
   skipAlphaProbe,
 } from "./graphics.ts";
 import { matteByte, type MatteRenderPolicy } from "./model-mask.ts";
@@ -20,6 +19,7 @@ import { removalNote, type RemovalDiagnostics } from "./removal-diagnostics.ts";
 import { disposeRemovalResources } from "./removal-model-specs.ts";
 import type { PreparedRemovalEngine } from "./removal-model.ts";
 import {
+  ENGINE_ERROR_NAMES,
   RemovalWebgpuInitError,
   field,
   requiresFreshRemovalContext,
@@ -43,6 +43,7 @@ import {
  * "passthrough": the file already carried transparency and was returned as-is.
  */
 export type RemovalMethod = "model" | "logo" | "illustration" | "flood" | "passthrough";
+export type RemovalNote = "clean" | "refined" | "choose" | "keyed";
 
 export type ConsumerProgress = {
   stage: "loading" | "cutting" | "finishing";
@@ -77,11 +78,18 @@ type WarmupJob = {
   promise: Promise<void>;
   controller: AbortController;
   listeners: Set<(fraction: number) => void>;
+  progress?: number;
   users: number;
 };
 let warmup: WarmupJob | null = null;
-function cancelWarmup() {
-  warmup?.controller.abort();
+async function awaitWarmup(onProgress: (fraction: number) => void, signal?: AbortSignal) {
+  if (!warmup) return;
+  try {
+    await warmupBiRefNet(onProgress, signal);
+  } catch {
+    signal?.throwIfAborted();
+    // The pool retires a stalled load. This job can then try its own route.
+  }
 }
 
 /**
@@ -124,7 +132,10 @@ export function warmupBiRefNet(
                 await removalRuntime.automaticRoute(),
                 {
                   signal: job.controller.signal,
-                  onProgress: (fraction) => job.listeners.forEach((listener) => listener(fraction)),
+                  onProgress: (fraction) => {
+                    job.progress = fraction;
+                    job.listeners.forEach((listener) => listener(fraction));
+                  },
                 },
                 () => undefined,
               )
@@ -139,7 +150,16 @@ export function warmupBiRefNet(
   const job = warmup;
   job.users++;
   const listener = onProgress && ((fraction: number) => onProgress(fraction));
-  if (listener) job.listeners.add(listener);
+  if (listener) {
+    job.listeners.add(listener);
+    if (job.progress !== undefined) {
+      try {
+        listener(job.progress);
+      } catch {
+        // A progress subscriber cannot break the shared model load.
+      }
+    }
+  }
   if (!signal) {
     const cleanup = () => {
       job.users--;
@@ -157,7 +177,7 @@ export function warmupBiRefNet(
       signal?.removeEventListener("abort", abort);
     };
     // Each caller owns its cancellation. The shared controller yields the lane only
-    // when every caller has left, or a real job preempts it. No AbortSignal.any (Safari <17.4).
+    // when every caller has left. No AbortSignal.any (Safari <17.4).
     const abort = () => {
       if (!waiting) return;
       cleanup();
@@ -236,7 +256,7 @@ type RemovalOutcome = {
   /** The removal model that ran: BiRefNet, or ISNet on low-memory devices without WebGPU. */
   model?: RemovalModelKind;
   diagnostics?: RemovalDiagnostics;
-  removalNote?: "clean" | "refined" | "choose";
+  removalNote?: RemovalNote;
   /** WebGPU gave a flat mask where WASM found a subject (see the compatibility pass below). */
   webgpuBroken?: boolean;
 };
@@ -280,9 +300,9 @@ export async function removeBackgroundLocal(
     if (!options.signal?.aborted)
       emitProgress(emit("loading", Math.max(0.08, Math.min(0.74, progress)), COPY.download));
   };
-  cancelWarmup();
   report(emit("loading", 0.02, COPY.preparing));
   const work = await prepareForInference(file, report);
+  const maximum = options.mode === "maximum";
   report(emit("loading", 0.04, COPY.preparing));
   const probe = await sampleProbe(work);
   options.signal?.throwIfAborted();
@@ -300,7 +320,7 @@ export async function removeBackgroundLocal(
       return { ...transparent, provider: "fallback", method: "passthrough", removalNote: "clean" };
     }
   }
-  const graphic = await tryGraphic(work, probe);
+  const graphic = maximum ? null : await tryGraphic(work, probe);
   if (graphic) {
     report(emit("finishing", 1, COPY.done));
     return { ...graphic, provider: "fallback" };
@@ -309,6 +329,7 @@ export async function removeBackgroundLocal(
   const signal = options.signal;
   const elapsed = (started: number) => performance.now() - (computeStarted || started);
   const downloadProgress = (fraction: number) => onDownload(0.08 + fraction * 0.58);
+  await awaitWarmup(downloadProgress, signal);
   // The whole job holds the per-context lock: route, inference, recovery, edge finishing and
   // every automatic crop use the one model lease(s) taken below.
   return removalRuntime.exclusive(signal, async (): Promise<RemovalOutcome> => {
@@ -330,21 +351,20 @@ export async function removeBackgroundLocal(
       cut: ModelCut,
       engine: PreparedRemovalEngine,
       computeMs: number,
-      recovered: boolean,
+      skipCrops: boolean,
       globalTransfer: "fast" | "quality",
       compat: RemovalProvenance["compat"],
-    ) => {
+    ): Promise<RemovalOutcome> => {
       const finished = await finishPhoto(
         work,
         cut,
         engine,
         report,
         computeMs,
-        cut.width * cut.height,
         signal,
         options.mode ?? "auto",
         stats,
-        recovered,
+        skipCrops,
       );
       report(emit("finishing", 1, COPY.done));
       record(engine, globalTransfer, compat);
@@ -356,7 +376,7 @@ export async function removeBackgroundLocal(
         method: finished.method,
         model: engine.identity.model,
         diagnostics: finished.diagnostics,
-        removalNote: finished.note,
+        removalNote: maximum && finished.method !== "model" ? "keyed" : finished.note,
       };
     };
     // The primary body; also what an absorbed load failure re-runs on WASM.
@@ -366,8 +386,14 @@ export async function removeBackgroundLocal(
       onCutting(0.7);
       const started = performance.now();
       const cut = await cutoutFromModel(work, engine, quality, { signal });
-      report(emit("finishing", 0.94, COPY.edges));
-      return finishModel(cut, engine, elapsed(started), false, quality, { attempted: false });
+      try {
+        report(emit("finishing", 0.94, COPY.edges));
+        return await finishModel(cut, engine, elapsed(started), false, quality, {
+          attempted: false,
+        });
+      } finally {
+        cut.canvas.width = cut.canvas.height = 0;
+      }
     };
     // The one compatibility attempt: BiRefNet on WASM with the compatibility transfer.
     const compatPass = (primaryError: unknown): Promise<RemovalOutcome> => {
@@ -383,65 +409,47 @@ export async function removeBackgroundLocal(
         onCutting(0.72);
         const started = performance.now();
         const cut = await cutoutFromModel(work, engine, COMPAT_TRANSFER, { signal });
-        report(emit("finishing", COMPAT_EDGES_PROGRESS, COPY.edges));
-        report(emit("finishing", 0.94, COPY.edges));
-        const computeMs = elapsed(started);
-        // WebGPU's mask was flat but WASM finds a subject: this GPU cannot run the model, so
-        // stop trying it. Only then: a photo with nothing to cut, or a one-off device loss, is
-        // not a broken GPU. Read from the uncleaned cutout's alpha in memory: a full-size encode
-        // just for this check could fail and throw away the successful cut.
-        // A flat source, or a WASM mask without both background and subject, cannot tell a broken
-        // GPU from the image itself (E10-04): no record then.
-        const webgpuBroken =
-          ranOn === "webgpu" &&
-          isGpuSuspectMask(primaryError) &&
-          !cut.rawEmpty &&
-          !cut.rawLooksEmpty() &&
-          cut.rawHasStructure();
-        if (webgpuBroken) rememberGpuFailure("gpu-mask");
-        const recovered = await recoverIfEmpty(work, cut);
-        const { blob, method } = recovered;
-        cut.release();
-        if (!ranOn) {
-          // No primary engine ever ran: keep the successful result instead of risking more
-          // inference on refinement.
-          report(emit("finishing", 1, COPY.done));
-          record(engine, COMPAT_TRANSFER, compat);
+        try {
+          report(emit("finishing", COMPAT_EDGES_PROGRESS, COPY.edges));
+          report(emit("finishing", 0.94, COPY.edges));
+          const computeMs = elapsed(started);
+          // WebGPU's mask was flat but WASM finds a subject: this GPU cannot run the model, so
+          // stop trying it. Only then: a photo with nothing to cut, or a one-off device loss, is
+          // not a broken GPU. Read from the uncleaned cutout's alpha in memory: a full-size encode
+          // just for this check could fail and throw away the successful cut.
+          // A flat source, or a WASM mask without both background and subject, cannot tell a broken
+          // GPU from the image itself (E10-04): no record then.
+          const webgpuBroken =
+            ranOn === "webgpu" &&
+            isGpuSuspectMask(primaryError) &&
+            !cut.rawEmpty &&
+            !cut.rawLooksEmpty() &&
+            cut.rawHasStructure();
+          if (webgpuBroken) rememberGpuFailure();
           return {
-            blob,
-            width: cut.width,
-            height: cut.height,
-            provider: "wasm",
-            method,
-            model: engine.identity.model,
-            removalNote: "clean",
+            ...(await finishModel(cut, engine, computeMs, !ranOn, COMPAT_TRANSFER, compat)),
             webgpuBroken,
           };
+        } finally {
+          cut.canvas.width = cut.canvas.height = 0;
         }
-        return {
-          ...(await finishModel(
-            { ...cut, ...recovered },
-            engine,
-            computeMs,
-            true,
-            COMPAT_TRANSFER,
-            compat,
-          )),
-          webgpuBroken,
-        };
       });
     };
-    const graphicOrThrow = async (
+    // Maximum gave the model first refusal. A recognized graphic can still yield a local cut.
+    const recoverOrThrow = async (
       error: unknown,
       compatAttempted: boolean,
     ): Promise<RemovalOutcome> => {
       if (requiresFreshRemovalContext(error)) throw error;
-      const recovered = await tryGraphic(work);
       signal?.throwIfAborted();
-      recordProvenance(faultRecord(route, ranOn, compatAttempted, Boolean(recovered)));
-      if (recovered) {
-        report(emit("finishing", 1, COPY.done));
-        return { ...recovered, provider: "fallback" };
+      const modelFailed = error instanceof Error && ENGINE_ERROR_NAMES.has(error.name);
+      const graphic =
+        maximum && modelFailed ? await tryGraphic(work, probe).catch(() => null) : null;
+      signal?.throwIfAborted();
+      recordProvenance(faultRecord(route, ranOn, compatAttempted, graphic ? "fallback" : "error"));
+      if (graphic) {
+        report(emit("finishing", 1, "Using background key"));
+        return { ...graphic, provider: "fallback", removalNote: "keyed" };
       }
       throw error; // the error that ended the primary attempt
     };
@@ -451,7 +459,7 @@ export async function removeBackgroundLocal(
         return await compatPass(undefined);
       } catch (error) {
         signal?.throwIfAborted();
-        return graphicOrThrow(error, true);
+        return recoverOrThrow(error, true);
       }
     }
     try {
@@ -479,7 +487,7 @@ export async function removeBackgroundLocal(
       if (retryable && !route.lowMemory) {
         const fresh = freshContextFor(error);
         if (fresh !== error) {
-          recordProvenance(faultRecord(route, ranOn, false, false));
+          recordProvenance(faultRecord(route, ranOn, false));
           throw fresh;
         }
         try {
@@ -487,9 +495,9 @@ export async function removeBackgroundLocal(
         } catch {
           signal?.throwIfAborted();
         }
-        return graphicOrThrow(error, true);
+        return recoverOrThrow(error, true);
       }
-      return graphicOrThrow(error, false);
+      return recoverOrThrow(error, false);
     }
   });
 }
@@ -525,10 +533,10 @@ function faultRecord(
   route: AutomaticRoute,
   ranOn: PreparedRemovalEngine["provider"] | undefined,
   compatAttempted: boolean,
-  recovered: boolean,
+  outcome: RemovalFaultProvenance["outcome"] = "error",
 ): RemovalFaultProvenance {
   return {
-    outcome: recovered ? "fallback" : "error",
+    outcome,
     route: route.primary,
     shape: route.shape,
     renderPolicy: ORIGINAL_POLICY,
@@ -539,12 +547,12 @@ function faultRecord(
 }
 
 type ModelCut = {
-  blob: Blob;
-  method?: RemovalMethod;
+  canvas: HTMLCanvasElement;
   width: number;
   height: number;
   /** The model's own mask was (almost) empty before cleaning. */
   rawEmpty: boolean;
+  cleanedEmpty: boolean;
   /** The model found a tiny solid subject and its core survived cleaning (E01-O-02). */
   rawSubject: boolean;
   /** Lazily checks the uncleaned alpha for the compatibility decision, without encoding it. */
@@ -559,8 +567,7 @@ type ModelCut = {
 
 /**
  * Decodes the photo once, runs the model on those pixels and cleans the matte in memory,
- * encoding a single PNG at the end: the raw cutout is never written to PNG and read back,
- * which on a 12 MP photo cost two decodes and an encode before edge cleaning even started.
+ * handing the cleaned canvas to refinement for one final PNG encode.
  * The model output is consumed as-is (raw) and the tensors this run received are disposed
  * as soon as their values are read.
  */
@@ -568,7 +575,7 @@ async function cutoutFromModel(
   file: Blob,
   engine: PreparedRemovalEngine,
   quality: "fast" | "quality",
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; crop?: boolean } = {},
 ): Promise<ModelCut> {
   const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   const width = bitmap.width,
@@ -662,10 +669,13 @@ async function cutoutFromModel(
     // `sourceData`, lets `release()` free them while the cut itself stays alive (A-01).
     const held: { source: ImageData | null; alpha: Uint8Array | null } = {
       source: sourceData,
-      alpha: rawEmpty ? null : alphaOf(cutoutData.data),
+      alpha: rawEmpty || options.crop ? null : alphaOf(cutoutData.data),
     };
-    const blob = await finishCutoutData(cutoutData, sourceData, { jpeg: /jpe?g/i.test(file.type) });
-    let smallSubject = rawEmpty && solid >= maskWidth * maskHeight * SUBJECT_CELLS;
+    const { canvas: cleanedCanvas, cleanedEmpty } = await finishCutoutData(cutoutData, sourceData, {
+      jpeg: /jpe?g/i.test(file.type),
+      crop: options.crop,
+    });
+    let smallSubject = !options.crop && rawEmpty && solid >= maskWidth * maskHeight * SUBJECT_CELLS;
     if (smallSubject) {
       // Recovery keeps the cleaned blob: a confident raw core that cleaning erased cannot save it.
       const needed = width * height * SUBJECT_CELLS;
@@ -675,10 +685,11 @@ async function cutoutFromModel(
       smallSubject = kept >= needed;
     }
     return {
-      blob,
+      canvas: cleanedCanvas,
       width,
       height,
       rawEmpty,
+      cleanedEmpty,
       rawSubject: smallSubject,
       rawLooksEmpty: () => {
         // Keep diagnostic work off the primary clock and optional crops (C03).
@@ -755,7 +766,7 @@ function alphaOf(data: Uint8ClampedArray) {
   return alpha;
 }
 
-/** `cutoutLooksEmpty` on an alpha plane: under 0.8 % opaque on a grid of at most 96 × 96. */
+/** Compatibility check on the raw alpha plane: under 0.8 % opaque on a grid of at most 96 × 96. */
 function alphaLooksEmpty(alpha: Uint8Array, width: number, height: number) {
   const w = Math.min(96, width),
     h = Math.min(96, height);
@@ -817,31 +828,25 @@ async function finishPhoto(
   engine: PreparedRemovalEngine,
   report: (progress: ConsumerProgress) => void,
   globalInferenceMs: number,
-  sourcePixels: number,
   signal: AbortSignal | undefined,
   mode: RemovalMode,
   stats: CropStats,
-  alreadyRecovered = false,
+  skipCrops: boolean,
 ) {
-  const recovered = alreadyRecovered
-    ? { blob: cut.blob, method: cut.method ?? "model" }
-    : await recoverIfEmpty(source, cut);
-  const { blob: base, method } = recovered;
-  // The cut holds the full-size source pixels (4 B/px) and alpha for `raw`; refinement below
-  // decodes again, so keeping them alive only raised its peak.
-  cut.release();
+  const { base, method } = await recoverIfEmpty(source, cut).finally(cut.release);
   signal?.throwIfAborted();
   const memory = Reflect.get(navigator, "deviceMemory");
-  const maxCrops = refinementBudget(
-    engine.provider,
-    typeof memory === "number" ? memory : undefined,
-    globalInferenceMs,
-    sourcePixels,
-    mode,
-    engine.identity.dtype,
-  );
+  const maxCrops = skipCrops
+    ? 0
+    : refinementBudget(
+        engine.provider,
+        typeof memory === "number" ? memory : undefined,
+        globalInferenceMs,
+        cut.width * cut.height,
+        mode,
+        engine.identity.dtype,
+      );
   stats.budget = maxCrops;
-  if (maxCrops === 0) return { blob: base, method, diagnostics: undefined, note: "clean" as const };
   try {
     const refined = await refineRemoval(source, base, {
       maxCrops,
@@ -857,18 +862,25 @@ async function finishPhoto(
   } catch (error) {
     signal?.throwIfAborted();
     if (requiresFreshRemovalContext(error)) throw error;
-    return { blob: base, method, diagnostics: undefined, note: "clean" as const };
+    return {
+      blob: base instanceof Blob ? base : await encodeCanvas(base),
+      method,
+      diagnostics: undefined,
+      note: "clean" as const,
+    };
   }
 }
 
 /** Cleaning can eat a faint subject; fall back to the raw mask, then to the keying paths. */
 async function recoverIfEmpty(file: Blob, cut: ModelCut) {
-  if (!(await cutoutLooksEmpty(cut.blob))) return { blob: cut.blob, method: cut.method ?? "model" };
-  if (!cut.rawEmpty && cut.raw) return { blob: await cut.raw(), method: "model" as const };
+  if (!cut.cleanedEmpty) return { base: cut.canvas, method: "model" as const };
+  if (!cut.rawEmpty && cut.raw) return { base: await cut.raw(), method: "model" as const };
   // Both checks above are fractions of the frame: a small subject on a large photo fails them, and
   // the flood then keeps whatever background it cannot clear (E01-O-02).
-  if (cut.rawSubject) return { blob: cut.blob, method: "model" as const };
-  return (await keyedCutout(file)) ?? { blob: cut.blob, method: "model" as const };
+  const keyed = cut.rawSubject ? null : await keyedCutout(file);
+  return keyed
+    ? { base: keyed.blob, method: keyed.method }
+    : { base: cut.canvas, method: "model" as const };
 }
 
 /** The keying paths, flood first, for when the model left nothing. */
@@ -888,10 +900,13 @@ function cropInfer(
     stats.inferences += 1;
     try {
       // Crops always render with the quality transfer.
-      const refined = await cutoutFromModel(crop, engine, "quality", { signal });
-      // Only the cleaned blob is used: drop the crop's source pixels and raw alpha, as every cut does.
+      const refined = await cutoutFromModel(crop, engine, "quality", { signal, crop: true });
       refined.release();
-      return refined.blob;
+      try {
+        return await encodeCanvas(refined.canvas);
+      } finally {
+        refined.canvas.width = refined.canvas.height = 0;
+      }
     } catch (error) {
       signal?.throwIfAborted();
       if (requiresFreshRemovalContext(error)) throw error;
@@ -914,7 +929,6 @@ export async function refineWithUserCrops(
     onProvenance?: (record: RemovalProvenance | RemovalFaultProvenance) => void;
   } = {},
 ) {
-  cancelWarmup();
   const crops = boxes
     .map((box) => {
       const x = Math.min(1, Math.max(0, Number.isFinite(box.x) ? box.x : 0));
@@ -931,13 +945,17 @@ export async function refineWithUserCrops(
     .filter((box) => box.width > 0.03 && box.height > 0.03)
     .slice(0, 4);
   // Nothing to refine: no lock, no route, no model load.
-  if (!crops.length) return base;
+  if (!crops.length) return { blob: base, refinements: 0 };
   const { signal } = options;
   const report = (progress: ConsumerProgress) => {
     signal?.throwIfAborted();
     options.onProgress?.(progress);
     signal?.throwIfAborted();
   };
+  const downloadProgress = (fraction: number) => {
+    if (!signal?.aborted) report(emit("loading", 0.08 + fraction * 0.58, COPY.download));
+  };
+  await awaitWarmup(downloadProgress, signal);
   const recordProvenance = (record: RemovalProvenance | RemovalFaultProvenance) => {
     removalRuntime.recordProvenance(record);
     options.onProvenance?.(record);
@@ -952,9 +970,7 @@ export async function refineWithUserCrops(
         route,
         {
           signal,
-          onProgress: (fraction) => {
-            if (!signal?.aborted) report(emit("loading", 0.08 + fraction * 0.58, COPY.download));
-          },
+          onProgress: downloadProgress,
         },
         async (engine) => {
           ranOn = engine.provider;
@@ -966,12 +982,12 @@ export async function refineWithUserCrops(
           });
           report(emit("finishing", 1, COPY.done));
           recordProvenance(provenanceFor(engine, route, "manual", stats));
-          return refined.blob;
+          return { blob: refined.blob, refinements: refined.refinements };
         },
       );
     } catch (error) {
       signal?.throwIfAborted();
-      recordProvenance(faultRecord(route, ranOn, false, false));
+      recordProvenance(faultRecord(route, ranOn, false));
       throw freshContextFor(error);
     }
   });
@@ -1077,20 +1093,3 @@ async function tryGraphic(file: Blob, pending: Probe | Promise<Probe> = samplePr
 }
 
 type Probe = Awaited<ReturnType<typeof sampleProbe>>;
-
-async function cutoutLooksEmpty(blob: Blob) {
-  try {
-    const bitmap = await createImageBitmap(blob);
-    const read = readAndCloseBitmap(
-      bitmap,
-      Math.min(96, bitmap.width),
-      Math.min(96, bitmap.height),
-    );
-    if (!read) return false;
-    read.canvas.width = 0;
-    read.canvas.height = 0;
-    return opaqueFraction(read.image.data) < 0.008;
-  } catch {
-    return false;
-  }
-}

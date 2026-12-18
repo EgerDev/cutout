@@ -17,13 +17,12 @@ import DxfParser, {
   type ITextEntity,
 } from "dxf-parser";
 import { Unzlib } from "fflate";
-import { encodeCanvas } from "./editor/canvas.ts";
 import { CutoutError } from "./errors.ts";
 
 /** Local rasterization for PDF / DXF / DWG / SKP. No network. */
 
 /*
- * These parsers run on the main thread over untrusted files, so every loop is linear
+ * These parsers process untrusted files, so every loop must be linear
  * in the file and every expansion is capped: a few KB must not become gigabytes.
  */
 /** Checked in toProcessableFile before the bytes are read. */
@@ -175,11 +174,20 @@ function rgbToPng(rgb: Uint8Array, width: number, height: number, name: string) 
   return canvasToFile(canvas, name.replace(/\.[^.]+$/, "") + ".png");
 }
 
-async function canvasToFile(canvas: HTMLCanvasElement, filename: string) {
-  const blob = await encodeCanvas(canvas).catch(() => null);
-  canvas.width = 0;
-  canvas.height = 0;
-  return blob && new File([blob], filename, { type: "image/png" });
+async function canvasToFile(canvas: HTMLCanvasElement | OffscreenCanvas, filename: string) {
+  try {
+    const blob =
+      "convertToBlob" in canvas
+        ? await canvas.convertToBlob({ type: "image/png" })
+        : await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
+    return blob && (!blob.type || blob.type === "image/png")
+      ? new File([blob], filename, { type: "image/png" })
+      : null;
+  } catch {
+    return null;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
 }
 
 function extractPdfJpeg(bytes: Uint8Array, name = "page.jpg") {
@@ -311,11 +319,19 @@ function extractDibPreview(bytes: Uint8Array, name: string) {
   return new File([new Blob([best.slice()])], `${base}.bmp`, { type: "image/bmp" });
 }
 
-async function rasterizeDxf(bytes: Uint8Array, name: string) {
+export type DxfGeometry = {
+  drawing: Pick<Drawing, "strokes" | "fills" | "texts">;
+  center: boolean;
+};
+
+export function parseDxf(bytes: Uint8Array): DxfGeometry {
   const text = new TextDecoder("latin1").decode(bytes);
   const parsed = pathsFromDxfParser(text);
-  if (parsed) return paintDrawing(parsed, name, bytes);
-  return rasterizeDxfLegacy(bytes, name, text);
+  return { drawing: parsed ?? parseDxfLegacy(text), center: !parsed };
+}
+
+export function rasterizeDxf(bytes: Uint8Array, name: string, geometry = parseDxf(bytes)) {
+  return paintDrawing(geometry.drawing, name, bytes, geometry.center);
 }
 
 type Point = { x: number; y: number };
@@ -337,8 +353,11 @@ class Drawing {
     this.fills.push(points);
   }
   text(mark: Mark) {
-    this.spend(1);
-    this.texts.push(mark);
+    const text = mark.text.slice(0, CAD_MAX_TEXT);
+    // A label costs by its length too: a block of long labels inserted many times would
+    // otherwise paint millions of characters within the point budget.
+    this.spend(1 + (text.length >> 3));
+    this.texts.push({ ...mark, text });
   }
   enterBlock() {
     this.inserts += 1;
@@ -487,7 +506,9 @@ function walkEntities(dxf: IDxf, entities: IEntity[], drawing: Drawing, xform: X
       });
     } else if (type === "MTEXT") {
       const mtext = entity as IMtextEntity;
-      const raw = stripMtext(mtext.text);
+      // A block's MTEXT is the same entity on every INSERT: strip it once.
+      let raw = strippedMtext.get(mtext);
+      if (raw === undefined) strippedMtext.set(mtext, (raw = stripMtext(mtext.text)));
       if (!raw) continue;
       const p = apply(xform, mtext.position);
       drawing.text({
@@ -514,14 +535,52 @@ function walkEntities(dxf: IDxf, entities: IEntity[], drawing: Drawing, xform: X
   }
 }
 
-function stripMtext(value: string | undefined) {
+/** Characters of one label kept: the raster is 1600 px wide, so more would not be legible.
+ *  It also bounds the per-visit cost of a label in a block inserted many times. */
+export const CAD_MAX_TEXT = 1000;
+
+const strippedMtext = new WeakMap<object, string>();
+
+/**
+ * MTEXT formatting removed in one pass: "\P" becomes a space, "{\…;" and "\X…;" codes
+ * and "}" are dropped, as the regular expressions this replaces did. Those rescanned to the
+ * end of the text for every opener without a ";", quadratic on a hostile label.
+ */
+export function stripMtext(value: string | undefined) {
   if (!value) return "";
-  return value
-    .replace(/\\P/g, " ")
-    .replace(/\{\\[^;]+;/g, "")
-    .replace(/\}/g, "")
-    .replace(/\\[A-Za-z][^;]*;/g, "")
-    .trim();
+  const text = value.slice(0, 4 * CAD_MAX_TEXT);
+  let out = "";
+  // The next ";" at or after a position, found once per run of text: amortised linear.
+  let semicolon = -1;
+  const codeEnd = (from: number) => {
+    if (semicolon !== Infinity && semicolon < from) {
+      semicolon = text.indexOf(";", from);
+      if (semicolon < 0) semicolon = Infinity;
+    }
+    return semicolon;
+  };
+  for (let i = 0; i < text.length && out.length < CAD_MAX_TEXT;) {
+    const char = text[i]!;
+    const next = text[i + 1] ?? "";
+    if (char === "\\" && next === "P") {
+      out += " ";
+      i += 2;
+    } else if (
+      char === "{" &&
+      next === "\\" &&
+      // "{\P" is a paragraph after "{", and "{\;" has no code: neither opens one.
+      !["P", ";", undefined].includes(text[i + 2]) &&
+      codeEnd(i + 3) !== Infinity
+    ) {
+      i = codeEnd(i + 3) + 1;
+    } else if (char === "\\" && /[A-Za-z]/.test(next) && codeEnd(i + 2) !== Infinity) {
+      i = codeEnd(i + 2) + 1;
+    } else {
+      if (char !== "}") out += char;
+      i += 1;
+    }
+  }
+  return out.trim();
 }
 
 function polylineWithBulge(
@@ -581,13 +640,16 @@ function bulgeArc(a: IPoint, b: IPoint, bulge: number) {
 }
 
 async function paintDrawing(
-  { strokes, fills, texts }: Drawing,
+  { strokes, fills, texts }: DxfGeometry["drawing"],
   name: string,
   bytes: Uint8Array,
   center = false,
 ) {
   const points = [...strokes.flat(), ...fills.flat(), ...texts];
-  if (points.length < 1 || typeof document === "undefined")
+  if (
+    points.length < 1 ||
+    (typeof document === "undefined" && typeof OffscreenCanvas === "undefined")
+  )
     return extractEmbeddedRaster(bytes, name);
   let minX = Infinity;
   let minY = Infinity;
@@ -609,7 +671,10 @@ async function paintDrawing(
   const oy = center ? (size - (maxY - minY) * scale) / 2 : pad;
   const mapX = (value: number) => ox + (value - minX) * scale;
   const mapY = (value: number) => size - (oy + (value - minY) * scale);
-  const canvas = document.createElement("canvas");
+  const canvas =
+    typeof document === "undefined"
+      ? new OffscreenCanvas(size, size)
+      : document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
@@ -649,7 +714,7 @@ async function paintDrawing(
   return file ?? extractEmbeddedRaster(bytes, name);
 }
 
-async function rasterizeDxfLegacy(bytes: Uint8Array, name: string, text: string) {
+function parseDxfLegacy(text: string) {
   const lines = text.split(/\r?\n/);
   const drawing = new Drawing();
   let entity = "";
@@ -753,7 +818,7 @@ async function rasterizeDxfLegacy(bytes: Uint8Array, name: string, text: string)
   }
   flushPoly();
 
-  return paintDrawing(drawing, name, bytes, true);
+  return drawing;
 }
 
 function circle(cx: number, cy: number, radius: number) {

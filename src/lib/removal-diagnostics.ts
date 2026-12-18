@@ -33,7 +33,7 @@ export function analyzeRemovalMask(
   maxCrops: number,
 ): RemovalDiagnostics {
   const pixels = width * height;
-  if (width <= 0 || height <= 0 || alpha.length !== pixels || maxCrops <= 0)
+  if (width <= 0 || height <= 0 || alpha.length !== pixels)
     return { foregroundFraction: 0, uncertainFraction: 0, components: 0, crops: [] };
 
   let foreground = 0,
@@ -45,12 +45,15 @@ export function analyzeRemovalMask(
 
   const minimumComponent = Math.max(4, Math.floor(pixels * 0.0015));
   const components = listComponents(alpha, width, height, minimumComponent);
-  const candidates = components
-    .map((component) => cropForComponent(component, width, height))
-    .filter((crop): crop is RemovalCrop => crop !== null)
-    .sort((a, b) => b.width * b.height - a.width * a.height)
-    .slice(0, Math.floor(maxCrops))
-    .sort((a, b) => a.x - b.x || a.y - b.y);
+  const candidates =
+    maxCrops > 0
+      ? components
+          .map((component) => cropForComponent(component, width, height))
+          .filter((crop): crop is RemovalCrop => crop !== null)
+          .sort((a, b) => b.width * b.height - a.width * a.height)
+          .slice(0, Math.floor(maxCrops))
+          .sort((a, b) => a.x - b.x || a.y - b.y)
+      : [];
 
   return {
     foregroundFraction: foreground / pixels,

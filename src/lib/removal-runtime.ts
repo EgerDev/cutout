@@ -45,7 +45,7 @@ export type RemovalProvenance = {
   readonly compat: CompatRecord;
 };
 
-/** C3 fault record: written before a job returns `provider: "fallback"` or throws. */
+/** C3 fault record: written before a model job throws. */
 export type RemovalFaultProvenance = {
   readonly outcome: "fallback" | "error";
   readonly route: RemovalRoute["primary"];

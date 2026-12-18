@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { Redo2, Undo2 } from "lucide-react";
+import { MousePointerClick, Redo2, SquareDashed, Undo2 } from "lucide-react";
 import { classifyError } from "@/lib/errors";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
@@ -18,6 +18,7 @@ import { isTypingTarget } from "@/lib/utils";
 import type { Hint, Point, SubjectBox } from "@/lib/editor/model";
 import { EditorDialog } from "./editor-dialog";
 import { EditorGuide } from "./editor-guide";
+import { ModeTile, OriginalToggle } from "./editor-panel";
 import { surfaceWidth, useCanvasZoom } from "./use-canvas-zoom";
 import { ZoomControls } from "./zoom-controls";
 
@@ -374,8 +375,14 @@ export function SubjectEditor({
     setBusy(`Re-cutting ${what}…`);
     try {
       const source = await processable(current.source);
-      const blob = await refineCropsAuto(source, base.blob, boxes, { signal: controller.signal });
+      const { blob, refinements } = await refineCropsAuto(source, base.blob, boxes, {
+        signal: controller.signal,
+      });
       if (controller.signal.aborted) return;
+      if (!refinements) {
+        setNote("Nothing changed in that area.");
+        return;
+      }
       push({ blob, hints: base.hints });
       setNote(
         `Re-cut ${what}. Undo here if it looks worse: once applied, only Reprocess brings back the first cut.`,
@@ -422,29 +429,84 @@ export function SubjectEditor({
             : "The cutout is one piece, so there is nothing to pick apart. Use Fix area to re-cut part of it, or the Brush to erase it."
           : `${count - removedCount} of ${count} pieces kept${removedCount ? ` · ${removedCount} removed` : ""}`;
 
+  const kept = count - removedCount;
+
   return (
     <EditorDialog
       open={open}
       onOpenChange={onOpenChange}
       title="Choose subject"
-      description="Click the pieces you don’t want, or fix an area the cutout got wrong. Nothing changes until you apply."
+      description="Nothing changes until you apply."
+      actions={<EditorGuide title="How Choose subject works" items={SUBJECT_GUIDE} />}
       wide
     >
-      {/* The tool column, as in the brush: display: contents unless beside the canvas. */}
+      {/* The tool panel, as in the brush: a column beside the canvas, rows under it on a phone. */}
       <div className="editor-side">
-        <div className="editor-actions">
-          <div role="group" aria-label="Tool" className="editor-tools">
-            <Button aria-pressed={tool === "pick"} onClick={() => chooseTool("pick")}>
-              Pick pieces
-            </Button>
-            <Button aria-pressed={tool === "fix"} onClick={() => chooseTool("fix")}>
-              Fix area
-            </Button>
+        <div className="editor-section editor-mode">
+          <div className="editor-section-label" aria-hidden="true">
+            Mode
           </div>
-          <Button disabled={locked || count < 2} onClick={onlyLargest}>
-            Keep largest
+          <div role="group" aria-label="Tool" className="editor-tools mode-tiles">
+            <ModeTile
+              icon={MousePointerClick}
+              label="Pick pieces"
+              hint="Click a piece to remove it"
+              pressed={tool === "pick"}
+              onClick={() => chooseTool("pick")}
+            />
+            <ModeTile
+              icon={SquareDashed}
+              label="Fix area"
+              hint="Box a part the cutout got wrong"
+              pressed={tool === "fix"}
+              onClick={() => chooseTool("fix")}
+            />
+          </div>
+        </div>
+        <div className="editor-section editor-settings">
+          <div className="editor-section-label" aria-hidden="true">
+            Pieces
+          </div>
+          {ready && count > 0 ? (
+            <div className="piece-count" aria-hidden="true">
+              <p>
+                <strong>{kept}</strong> of {count} kept
+              </p>
+              <span className="piece-bar">
+                {kept ? <span style={{ flexGrow: kept }} /> : null}
+                {removedCount ? (
+                  <span className="is-removed" style={{ flexGrow: removedCount }} />
+                ) : null}
+              </span>
+            </div>
+          ) : null}
+          {decodeError ? (
+            <div className="editor-actions">
+              <p role="alert" className="editor-note">
+                Could not prepare the subject preview. {decodeError}
+              </p>
+              <Button size="sm" onClick={() => setDecodeRetry((value) => value + 1)}>
+                Retry subject preview
+              </Button>
+            </div>
+          ) : null}
+          <div className="piece-legend">
+            {tool === "pick" ? <span className="hatch-swatch" aria-hidden="true" /> : null}
+            <p role="status" className="editor-note">
+              {note ||
+                (tool === "pick"
+                  ? "Hatched pieces are removed. Click one to bring it back, or drag across specks to do several at once."
+                  : "Drag a box around a part the cutout got wrong. That area is cut again at full detail.")}
+            </p>
+          </div>
+          <Button variant="secondary" disabled={locked || count < 2} onClick={onlyLargest}>
+            Keep largest only
           </Button>
-          <span className="editor-spacer" />
+        </div>
+        <div className="editor-section editor-history-section">
+          <div className="editor-section-label" aria-hidden="true">
+            History
+          </div>
           {/* One unit, so a wrapping tool row never splits Undo from Redo. */}
           <span className="editor-history">
             <Button
@@ -466,34 +528,6 @@ export function SubjectEditor({
               <Redo2 className="size-4" />
             </Button>
           </span>
-          <Button
-            aria-pressed={original}
-            onClick={() => setOriginal((value) => !value)}
-            aria-label="Show original"
-          >
-            <span className="label-full">Show original</span>
-            <span className="label-short">Original</span>
-          </Button>
-          <Button popoverTarget="subject-guide">Guide</Button>
-        </div>
-        <EditorGuide id="subject-guide" title="How Choose subject works" items={SUBJECT_GUIDE} />
-        <div className="editor-meta">
-          {decodeError ? (
-            <div className="editor-actions">
-              <p role="alert" className="text-xs text-muted">
-                Could not prepare the subject preview. {decodeError}
-              </p>
-              <Button size="sm" onClick={() => setDecodeRetry((value) => value + 1)}>
-                Retry subject preview
-              </Button>
-            </div>
-          ) : null}
-          <p role="status" className="text-xs text-muted">
-            {note ||
-              (tool === "pick"
-                ? "Click a piece to remove it; red, faded pieces are removed, click one to bring it back. Drag across specks to do several at once."
-                : "Drag a box around a part the cutout got wrong. That area is cut again at full detail.")}
-          </p>
         </div>
       </div>
       <div className="canvas-stage">
@@ -529,6 +563,7 @@ export function SubjectEditor({
             ) : null}
           </div>
         </div>
+        <OriginalToggle pressed={original} onClick={() => setOriginal((value) => !value)} />
         <ZoomControls {...zoomer} />
         {busy ? (
           <p className="stage-busy" aria-hidden="true">
@@ -537,7 +572,7 @@ export function SubjectEditor({
         ) : null}
       </div>
       <div className="editor-footer">
-        <p role="status" aria-live="polite" className="text-sm">
+        <p role="status" aria-live="polite" className="editor-status">
           {status}
         </p>
         <Button variant="secondary" onClick={() => onOpenChange(false)}>
@@ -576,19 +611,25 @@ function drawBox(ctx: CanvasRenderingContext2D, r: SubjectBox) {
   ctx.restore();
 }
 
-/** The plate with removed pieces faded and reddened, so they stay visible and clickable. */
+/** The plate with removed pieces hatched in light and dark stripes, so they stay visible
+ *  and clickable on either theme's checker without reading as an error. */
 function ghost(plate: Plate, removed: readonly boolean[]): ImageData {
   const { image, pieces } = plate;
   const out = new ImageData(new Uint8ClampedArray(image.data), image.width, image.height);
   if (!removed.some(Boolean)) return out;
+  const width = image.width;
+  // About 90 stripes across the long side, never thinner than 6 px.
+  const period = Math.max(6, Math.round(Math.max(image.width, image.height) / 90));
+  const band = Math.max(2, Math.round(period * 0.4));
   for (let p = 0; p < pieces.labels.length; p += 1) {
     const label = pieces.labels[p] ?? 0;
     if (!label || !removed[label - 1]) continue;
     const o = p * 4;
-    out.data[o] = (out.data[o] ?? 0) * 0.5 + 120;
-    out.data[o + 1] = (out.data[o + 1] ?? 0) * 0.5 + 30;
-    out.data[o + 2] = (out.data[o + 2] ?? 0) * 0.5 + 30;
-    out.data[o + 3] = Math.max(70, (out.data[o + 3] ?? 0) * 0.35);
+    const light = ((p % width) + Math.floor(p / width)) % period < band;
+    out.data[o] = light ? 248 : 31;
+    out.data[o + 1] = light ? 247 : 30;
+    out.data[o + 2] = light ? 244 : 28;
+    out.data[o + 3] = light ? 235 : 170;
   }
   return out;
 }
@@ -624,7 +665,7 @@ const SUBJECT_GUIDE = [
   ],
   [
     "Pick pieces",
-    "Click a piece to remove it. It turns faded red so you can still see it; click it again to bring it back. Drag across specks to clean up several at once. Keep largest keeps only the biggest piece.",
+    "Click a piece to remove it. It turns hatched so you can still see it; click it again to bring it back. Drag across specks to clean up several at once. Keep largest only keeps just the biggest piece.",
   ],
   [
     "Fix area",

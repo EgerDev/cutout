@@ -68,8 +68,12 @@ const Thumb = memo(function Thumb({
   readonly onSelect: (id: string) => void;
 }) {
   // Stopping is the user's choice, not a failure: it reads "Stopped" with a stop mark.
-  const stopped = item.status === "error" && item.cancelled === true;
-  const status = stopped ? "Stopped" : labels[item.status];
+  const stopped = item.cancelled === true;
+  const status = stopped
+    ? item.resultBlob
+      ? "Reprocess stopped"
+      : "Stopped"
+    : labels[item.status];
   return (
     <button
       type="button"
@@ -98,10 +102,10 @@ const Thumb = memo(function Thumb({
         )}
         aria-hidden="true"
       >
-        {item.status === "done" ? (
-          <Check />
-        ) : stopped ? (
+        {stopped ? (
           <Square className="batch-stop" />
+        ) : item.status === "done" ? (
+          <Check />
         ) : item.status === "error" ? (
           <CircleAlert />
         ) : item.status === "working" ? (

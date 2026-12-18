@@ -142,7 +142,8 @@ function archiveAssetsPlugin() {
           Object.keys(assets)
             .sort()
             .map((id) => {
-              if (releaseDate) assets[id].mtime = releaseDate.toISOString();
+              // Nitro checks the timestamp even after an ETag mismatch during a rollback.
+              delete assets[id].mtime;
               return [id, assets[id]];
             }),
         );
@@ -249,10 +250,8 @@ export default defineConfig(({ command, isPreview, mode }) => ({
     // heic-to rebuilt against patched libheif/libde265; see public/third-party/source/BUILD.md.
     alias: { "heic-to/csp": fileURLToPath(new URL("./vendor/heic-to/csp.js", import.meta.url)) },
   },
-  // Pre-bundle the ML runtimes: discovering them on first use makes Vite
-  // re-optimise and reload the page mid-session (and serve 504 "Outdated
-  // Optimize Dep" to the import that triggered it).
-  optimizeDeps: { include: ["@huggingface/transformers", "imagetracerjs"] },
+  // Discovering an optional decoder on the first import can reload a live workspace.
+  optimizeDeps: { include: ["@huggingface/transformers", "imagetracerjs", "utif2"] },
   // Workers are already `type: "module"`. The default iife format inlines every
   // dynamic import, so each worker carried its own transformers copy and the
   // decode worker shipped heic-to to every large JPEG. ES workers share chunks.
@@ -311,16 +310,12 @@ export default defineConfig(({ command, isPreview, mode }) => ({
               // Worker scripts run under their own response's policy: without hashes,
               // but they must compile WebAssembly and fetch models.
               "/assets/**": { headers: { "Content-Security-Policy": policyFor([]) } },
-              // Prerendered pages carry Last-Modified, so browsers could cache them
-              // heuristically and keep HTML pointing at removed hashed assets after a
-              // deploy. Revalidate instead: a 304 via ETag. Their CSP is added once
-              // each page is prerendered (cutoutBuild).
+              // Revalidate HTML by ETag so rollbacks also refresh hashed asset references.
               ...Object.fromEntries(
                 PAGES.map((page) => [page, { headers: { "Cache-Control": "no-cache" } }]),
               ),
               "/version.json": { headers: { "Cache-Control": "no-store" } },
-              // Files with fixed names (no content hash): a day, instead of letting each
-              // browser guess from Last-Modified. The home page preloads sample-thumb.
+              // Fixed names can be reused for a day. The home page preloads sample-thumb.
               ...Object.fromEntries(
                 [
                   "/sample-thumb.webp",

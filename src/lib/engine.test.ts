@@ -537,6 +537,14 @@ const FETCH_FAILURE = () => new Error("Failed to fetch");
 const SESSION_FAILURE = () => new Error("WebGPU session creation failed");
 const SERVICE_503 = () => new Error("Service unavailable error occurred while trying to load file");
 
+function flatMark(transparent = false) {
+  const size = 96;
+  const data = new Uint8ClampedArray(size * size * 4).fill(transparent ? 0 : 255);
+  for (let y = 26; y < 70; y += 1)
+    for (let x = 26; x < 70; x += 1) data.set([12, 12, 12, 255], (y * size + x) * 4);
+  return new File([encodeRaw(size, size, data)], "mark.png", { type: "image/png" });
+}
+
 // ---------------------------------------------------------------- rows
 
 test("S5 G1: the engine never imports bg0 and needs nothing from it", async () => {
@@ -545,10 +553,40 @@ test("S5 G1: the engine never imports bg0 and needs nothing from it", async () =
   assert.equal((globalThis as { __bg0Imported?: boolean }).__bg0Imported, false);
 });
 
+test("Maximum tries the model first on flat art and keeps alpha passthrough", async () => {
+  const env = await boot({ adapter: false });
+  const file = flatMark();
+  assert.equal((await cut(env, { file })).result.method, "logo");
+  assert.equal(
+    (await cut(env, { file: flatMark(true), mode: "maximum" })).result.method,
+    "passthrough",
+  );
+  assert.equal(fromPretrained(env), 0);
+  const { result } = await cut(env, { file, mode: "maximum" });
+  assert.equal(result.method, "model");
+  assert.equal(result.provider, "wasm");
+  assert.ok(count(env, "run") >= 1);
+});
+
+test("Maximum labels a recognized graphic recovered after model loading fails", async () => {
+  const env = await boot({ adapter: false });
+  env.fx.loadFail = () => FETCH_FAILURE();
+  const { result } = await cut(env, { file: flatMark(), mode: "maximum" });
+  assert.deepEqual(
+    [result.method, result.provider, result.removalNote],
+    ["logo", "fallback", "keyed"],
+  );
+  assert.ok(modelLoads(env) >= 1);
+  assert.equal(provenanceOf(env)?.outcome, "fallback");
+  await assert.rejects(cut(env, { mode: "maximum" }), { name: "RemovalModelLoadError" });
+});
+
 test("empty-cut recovery reads at most 96 pixels on each axis", async (t) => {
   const env = await boot();
   const reads = t.mock.method(FakeContext.prototype, "getImageData");
-  await cut(env, { mode: "quick", file: sourceImage(157, 73) });
+  const decodes = t.mock.method(globalThis, "createImageBitmap");
+  const { result } = await cut(env, { mode: "quick", file: sourceImage(157, 73) });
+  assert.ok(decodes.mock.calls.every((call) => call.arguments[0] !== result.blob));
   assert.ok(reads.mock.calls.some(({ arguments: args }) => args[2] === 96 && args[3] === 73));
 });
 
@@ -1093,7 +1131,7 @@ test("Q4 (w): no adapter, both WASM loads fail -> the primary load error, fault 
   assert.equal(env.provider.webgpuLoadMemo(), undefined);
 });
 
-test("Q6: only a confirmed flat GPU mask is persisted; load failures and device loss are not", async () => {
+test("Q6: only a confirmed flat GPU mask sets the page failure flag", async () => {
   const broken = await boot({ mask: (ctx) => (ctx.provider === "webgpu" ? 0.01 : SUBJECT) });
   const { result, progress } = await cut(broken);
   assert.equal(result.provider, "wasm");
@@ -1345,9 +1383,11 @@ test("S3-A-ENGINE-02: a no-f16 adapter runs BiRefNet/WebGPU fp32 with the former
     type: "image/png",
   });
   assert.ok(
-    (await fresh.engine.refineWithUserCrops(sourceImage(), base, [
-      { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
-    ])) instanceof Blob,
+    (
+      await fresh.engine.refineWithUserCrops(sourceImage(), base, [
+        { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+      ])
+    ).blob instanceof Blob,
   );
   assert.equal(modelLoads(fresh, "webgpu"), 1);
   // Low memory with an adapter keeps BiRefNet (the original chose ISNet only without any adapter).
@@ -1555,7 +1595,10 @@ test("manual refine: zero usable crops return the base untouched with no model w
     [{ x: 0.99, y: 0.5, width: 0.5, height: 0.5 }],
     [{ x: 0.5, y: 0.98, width: 0.5, height: 0.5 }],
   ]) {
-    assert.equal(await env.engine.refineWithUserCrops(source, base, boxes), base);
+    assert.deepEqual(await env.engine.refineWithUserCrops(source, base, boxes), {
+      blob: base,
+      refinements: 0,
+    });
   }
   assert.equal(fromPretrained(env), 0);
 });
@@ -1568,7 +1611,7 @@ test("manual refine: one lease, one crop inference per crop, quality transfer, n
   const refined = await env.engine.refineWithUserCrops(sourceImage(), base, [
     { x: 0.1, y: 0.1, width: 0.01, height: 0.01 },
   ]);
-  assert.ok(refined instanceof Blob);
+  assert.ok(refined.blob instanceof Blob);
   const added = env.fx.events.slice(mark);
   assert.equal(
     added.filter((e) => e.type === "load-model").length,
@@ -1592,7 +1635,7 @@ test("C4 (c2): manual crops render with the quality transfer and no sigmoid", as
   const half: MaskSpec = (u) => (u < 0.5 ? 0.3 : 1);
   const original = await boot({ memory: 3, adapter: false, mask: () => half });
   const refined = await original.engine.refineWithUserCrops(sourceImage(), opaque, box);
-  const image = await pixelsOf(refined);
+  const image = await pixelsOf(refined.blob);
   const left = alphaAt(image, 40, 40);
   assert.ok(
     Math.abs(left - 77) <= 6,
@@ -1614,7 +1657,7 @@ test("manual refine: an absorbable WebGPU load failure refines on WASM; two fail
   ok.fx.loadFail = (_m, provider, n) =>
     provider === "webgpu" && n === 1 ? FETCH_FAILURE() : undefined;
   const refined = await ok.engine.refineWithUserCrops(sourceImage(), base, box);
-  assert.ok(refined instanceof Blob);
+  assert.ok(refined.blob instanceof Blob);
   assert.deepEqual(
     ok.fx.events.filter((e) => e.type === "load-model").map((e) => e.provider),
     ["webgpu", "wasm"],
@@ -1655,8 +1698,9 @@ test("S3-A-ENGINE-01: page device loss escapes without compat and later jobs req
   assert.equal(modelLoads(env, "wasm"), 0, "no in-context compatibility inference");
 });
 
-test("C06: a real page job preempts stalled warmup instead of queuing behind it", async () => {
-  const env = await boot();
+test("C06: a real page job recovers after the warmup's progress deadline", async (t) => {
+  const env = await boot({ adapter: false });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let started!: () => void;
   const loading = new Promise<void>((resolve) => {
     started = resolve;
@@ -1668,15 +1712,23 @@ test("C06: a real page job preempts stalled warmup instead of queuing behind it"
       return new Promise<void>(() => {});
     }
   };
-  const warmed = assert.rejects(env.engine.warmupBiRefNet(), { name: "AbortError" });
+  const warmed = assert.rejects(env.engine.warmupBiRefNet(), { code: "model-load-timeout" });
   await loading;
-  const deadline = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error("job blocked by warmup")), 1000).unref(),
-  );
-  const result = await Promise.race([cut(env, { mode: "quick" }), deadline]);
+  const pending = cut(env, { mode: "quick" });
+  t.mock.timers.tick(60_000);
   await warmed;
-  assert.equal(result.result.provider, "webgpu");
+  assert.equal((await pending).result.provider, "wasm");
   assert.equal(loads, 2);
+});
+
+test("manual refine reports that a crop with no subject leaves the original blob unchanged", async () => {
+  const env = await boot({ adapter: false, mask: () => 0 });
+  const base = sourceImage();
+  const result = await env.engine.refineWithUserCrops(sourceImage(), base, [
+    { x: 0.1, y: 0.1, width: 0.3, height: 0.4 },
+  ]);
+  assert.deepEqual(result, { blob: base, refinements: 0 });
+  assert.equal(count(env, "run"), 1);
 });
 
 test("S3-B-EVIDENCE-01: a damaged page model requests a fresh context with no compatibility load", async () => {
@@ -1889,15 +1941,13 @@ for (const warmup of [false, true])
       if (!warmup) controller.abort(reason);
       env.fx.loadFail = undefined;
       const next = cut(env, { mode: "quick" }).catch((error: unknown) => error);
-      await assert.rejects(
-        first,
-        warmup ? { name: "AbortError" } : (error: unknown) => error === reason,
-      );
+      if (!warmup) await assert.rejects(first, (error: unknown) => error === reason);
       for (let i = 0; i < 60; i++) await Promise.resolve();
       const before = modelLoads(env);
       finish(true);
+      if (warmup) await assert.rejects(first, { code: "removal-model-damaged" });
       const failure = await next;
-      assert.equal(before, 1, "cancellation/preemption must not unquarantine the realm");
+      assert.equal(before, 1, "waiting or cancelling cannot unquarantine the realm");
       assert.equal(Reflect.get(failure as object, "code"), "removal-model-damaged");
       assert.match((failure as Error).message, /has been removed/);
       assert.equal(modelLoads(env), 1);
@@ -1996,10 +2046,28 @@ async function tinyCut(mask: MaskSpec, options: { adapter?: boolean; webgpu?: Ma
 
 test("E01-O-02: a solid subject under 0.8 % of the frame keeps the model's cut, not the border flood", async () => {
   const { result, pixels, opaque } = await tinyCut(boxMask(TINY));
+  assert.equal(result.removalNote, "choose");
+  assert.ok(result.diagnostics && result.diagnostics.foregroundFraction < 0.04);
+  assert.deepEqual(result.diagnostics.crops, []);
   assert.deepEqual([result.provider, result.method], ["wasm", "model"]);
   assert.ok(alphaAt(pixels, 212, 150) >= 240, "the subject is kept");
   assert.equal(alphaAt(pixels, 20, 20), 0, "the background is cleared");
   assert.ok(Math.abs(opaque - 24 * 20) <= 24, `opaque pixels ${opaque}, the subject has 480`);
+});
+
+test("a tiny subject on the remembered compatibility route still gets a subject hint", async () => {
+  const env = await boot({ mask: () => boxMask(TINY) });
+  env.provider.noteWebgpuLoadFailure({
+    name: "RemovalModelLoadError",
+    failureKind: "provider-init",
+  });
+  const { result } = await cut(env, { file: tinySubjectSource() });
+  assert.deepEqual(
+    [result.provider, result.method, result.removalNote],
+    ["wasm", "model", "choose"],
+  );
+  assert.deepEqual(result.diagnostics?.crops, []);
+  assert.equal(count(env, "run"), 1);
 });
 
 test("E01-O-02 control: an empty mask, or one with only a speck of solid cells, still takes the keying paths", async () => {
@@ -2026,21 +2094,22 @@ test("E01-O-02: a weak tiny matte, even with one opaque peak, still takes the fl
 });
 
 test("E01-O-02: a confident raw core erased by cleaning still takes the flood", async (t) => {
-  const encode = FakeCanvas.prototype.toBlob;
   let cleaned: { solid: number; visible: number } | undefined;
-  FakeCanvas.prototype.toBlob = function (callback, mime) {
-    if (!cleaned && this.width === 400 && this.height === 300) {
-      cleaned = { solid: 0, visible: 0 };
-      for (let i = 3; i < this.data.length; i += 4) {
-        if (this.data[i]! >= 239) cleaned.solid += 1;
-        if (this.data[i]! > 16) cleaned.visible += 1;
+  const put = FakeContext.prototype.putImageData;
+  t.mock.method(
+    FakeContext.prototype,
+    "putImageData",
+    function (this: FakeContext, image: Pixels, x: number, y: number) {
+      if (!cleaned && image.width === 400 && image.height === 300) {
+        cleaned = { solid: 0, visible: 0 };
+        for (let i = 3; i < image.data.length; i += 4) {
+          if (image.data[i]! >= 239) cleaned.solid += 1;
+          if (image.data[i]! > 16) cleaned.visible += 1;
+        }
       }
-    }
-    return encode.call(this, callback, mime);
-  };
-  t.after(() => {
-    FakeCanvas.prototype.toBlob = encode;
-  });
+      return put.call(this, image, x, y);
+    },
+  );
   const subject = boxMask(TINY);
   let rawSolid = 0;
   const { result, opaque } = await tinyCut((u, v) => {
@@ -2186,7 +2255,7 @@ test("C24 C25: a page-client refine failure exposes only its own fault handoff",
   assert.equal(client.lastRemovalProvenance(), env.runtime.provenance());
   assert.equal((client.lastRemovalProvenance() as { outcome: string }).outcome, "error");
   assert.equal(
-    (await client.refineCropsAuto(sourceImage(), sourceImage(), [])) instanceof Blob,
+    (await client.refineCropsAuto(sourceImage(), sourceImage(), [])).refinements === 0,
     true,
   );
   assert.equal(

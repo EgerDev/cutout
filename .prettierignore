@@ -6,5 +6,6 @@ public/third-party/source/
 .claude
 .codex
 .grok
+.impeccable/
 .remember
 CODEX-PROMPT.md

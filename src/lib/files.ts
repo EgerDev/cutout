@@ -1,3 +1,4 @@
+import type { DxfGeometry } from "./cad.ts";
 import { messageFor } from "./errors.ts";
 import { resizeBitmap } from "./bitmap-resize.ts";
 import { mimeForFilename } from "./sharing.ts";
@@ -12,7 +13,9 @@ export { imageSizeOf } from "./decode-bitmap.ts";
 import { appleVersion, readClient, readEnv, type ClientEnv } from "./device.ts";
 import { CutoutError, MEMORY_COPY } from "./errors.ts";
 import { bitmapToPng } from "./editor/canvas.ts";
-import { sniffImage } from "./formats.ts";
+import { AVIF_BRANDS, HEIC_BRANDS, isoBmffBrand, sniffImage, sniffRasterType } from "./formats.ts";
+
+export { isoBmffBrand, sniffRasterType } from "./formats.ts";
 import { PROCESS_PIXEL_BUDGET, PROCESS_SIDE_LIMIT } from "./limits.ts";
 
 export const CUTOUT_EXPORT_TYPE = "application/x-cutout-export";
@@ -67,20 +70,6 @@ export const IMAGE_ACCEPT_IOS = "image/*";
 export const FORMAT_LINE = "PNG · JPG · WebP · HEIC";
 
 const PHOTO_EXT = /\.(png|jpe?g|jpe|jfif|webp|gif|bmp|tiff?|heics?|heif|hif|avif|svg)$/i;
-const HEIC_BRANDS = new Set([
-  "heic",
-  "heix",
-  "hevc",
-  "hevx",
-  "heim",
-  "heis",
-  "hevm",
-  "hevs",
-  "mif1",
-  "msf1",
-  "heif",
-]);
-const AVIF_BRANDS = new Set(["avif", "avis"]);
 
 /** iOS Safari: custom `accept` skips Photos; `clip`/`sr-only` inputs can ignore `.click()`. */
 export function iosSafariFileInput(client: { ios: boolean } = readClient()) {
@@ -119,17 +108,6 @@ export function isTiffFile(file: File) {
 
 export function isSvgFile(file: File) {
   return (file.type ?? "").includes("svg") || /\.svg$/i.test(file.name);
-}
-
-export function isoBmffBrand(bytes: Uint8Array) {
-  if (bytes.length < 12) return "";
-  if (bytes[4] !== 0x66 || bytes[5] !== 0x74 || bytes[6] !== 0x79 || bytes[7] !== 0x70) return "";
-  return String.fromCharCode(
-    bytes[8] ?? 0,
-    bytes[9] ?? 0,
-    bytes[10] ?? 0,
-    bytes[11] ?? 0,
-  ).toLowerCase();
 }
 
 export function looksLikeHeic(bytes: Uint8Array) {
@@ -245,7 +223,7 @@ export async function toProcessableFile(file: File): Promise<File> {
 
   let head: Uint8Array | null;
   try {
-    head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
     const kind = sniffImage(head);
     if (kind === "png" || kind === "jpeg" || kind === "webp")
       return new File([file], file.name, { type: `image/${kind}` });
@@ -258,11 +236,16 @@ export async function toProcessableFile(file: File): Promise<File> {
     if (png) return png;
   }
 
-  // CAD rasterization if drawing
-  if (/\.(pdf|dxf|dwg|skp)$/i.test(file.name) || /pdf|dxf|dwg|sketchup/i.test(file.type)) {
-    const { rasterizeCad, CAD_MAX_BYTES, CAD_MAX_DXF_BYTES } = await import("./cad.ts");
-    // The drawing parsers run on this thread; refuse before reading the bytes.
-    const dxf = lowerName.endsWith(".dxf") || lowerType.includes("dxf");
+  // CAD rasterization if drawing. Bytes that are already an image never reach the drawing
+  // parsers, whatever the name says: a GIF saved or linked as plan.dxf is decoded as a GIF.
+  const raster = head ? sniffRasterType(head) : null;
+  if (
+    !raster &&
+    (/\.(pdf|dxf|dwg|skp)$/i.test(file.name) || /pdf|dxf|dwg|sketchup/i.test(file.type))
+  ) {
+    const { rasterizeCad, rasterizeDxf, CAD_MAX_BYTES, CAD_MAX_DXF_BYTES } =
+      await import("./cad.ts");
+    const dxf = drawingKind(file) === "dxf";
     if (dxf && file.size > CAD_MAX_DXF_BYTES) {
       throw new CutoutError(
         "drawing",
@@ -275,13 +258,23 @@ export async function toProcessableFile(file: File): Promise<File> {
         "This drawing is over 50 MB, too large to open here. Export a PNG from your CAD app.",
       );
     }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const raster = await rasterizeCad(file, bytes);
-    if (raster && raster.type.startsWith("image/")) return raster;
-    throw new CutoutError(
-      "drawing",
-      "Couldn’t turn that drawing into an image. Try exporting a PNG or PDF from CAD.",
-    );
+    let extracted: File | null | undefined;
+    if (dxf && worker()) {
+      const reply = await decodeViaWorker(file, "dxf");
+      // Some workers can parse geometry but cannot paint. The page paints those paths once.
+      extracted = reply?.geometry
+        ? await rasterizeDxf(new Uint8Array(await file.arrayBuffer()), file.name, reply.geometry)
+        : reply?.raster;
+    } else {
+      extracted = await rasterizeCad(file, new Uint8Array(await file.arrayBuffer()));
+    }
+    if (extracted && extracted.type.startsWith("image/")) {
+      // The gate above measured the drawing, not the image inside it: a small PDF or SKP can
+      // carry a PNG or JPEG declaring any size.
+      await assertDecodableSize(extracted, processingLimits());
+      return extracted;
+    }
+    throw new CutoutError("drawing", DRAWING_COPY);
   }
 
   if (isHeicFile(file) || (head && looksLikeHeic(head))) {
@@ -303,10 +296,14 @@ export async function toProcessableFile(file: File): Promise<File> {
 }
 
 const DISPLAY_EDGE = 1600;
+const DRAWING_COPY =
+  "Couldn’t turn that drawing into an image. Try exporting a PNG or PDF from CAD.";
 
 type DecodeResponse = {
   id: number;
   bitmap?: ImageBitmap;
+  raster?: File | null;
+  geometry?: DxfGeometry;
   width?: number;
   height?: number;
   error?: string;
@@ -365,8 +362,13 @@ export async function createDisplayPreview(
   }
   // A preview that fails for any reason, including a refused size, just shows none.
   const decoded = await decodeViaWorker(file, DISPLAY_EDGE, stale).catch(() => null);
-  if (decoded)
-    return { bitmap: decoded.bitmap, url: "", width: decoded.width, height: decoded.height };
+  if (decoded?.bitmap)
+    return {
+      bitmap: decoded.bitmap,
+      url: "",
+      width: decoded.width ?? decoded.bitmap.width,
+      height: decoded.height ?? decoded.bitmap.height,
+    };
   return { bitmap: null, url: "", width: 0, height: 0 };
 }
 
@@ -406,12 +408,12 @@ let decoding = false;
  *  behind others expired, retired the worker, and failed every valid file it held. Full-size
  *  decodes (removal is waiting on them) go ahead of queued previews, and a preview whose drop
  *  was replaced (`stale`) is skipped when its turn comes. */
-function decodeViaWorker(file: File, maxEdge: number, stale?: () => boolean) {
+function decodeViaWorker(file: File, request: number | "dxf", stale?: () => boolean) {
   return new Promise<Awaited<ReturnType<typeof decodeOneViaWorker>>>((resolve, reject) => {
     const turn: DecodeTurn = {
-      full: maxEdge === 0,
+      full: request === 0 || request === "dxf",
       run: () =>
-        (stale?.() ? Promise.resolve(null) : decodeOneViaWorker(file, maxEdge)).then(
+        (stale?.() ? Promise.resolve(null) : decodeOneViaWorker(file, request)).then(
           resolve,
           reject,
         ),
@@ -433,65 +435,63 @@ async function pumpDecodes() {
   }
 }
 
-async function decodeOneViaWorker(file: File, maxEdge: number) {
+async function decodeOneViaWorker(file: File, request: number | "dxf") {
   const node = worker();
   if (!node) return null;
   const id = ++decodeJob;
-  return await new Promise<{ bitmap: ImageBitmap; width: number; height: number } | null>(
-    (resolve, reject) => {
-      const jobs = waiting.get(node) ?? new Set<() => void>();
-      waiting.set(node, jobs);
-      const abandon = () => finish(null);
-      jobs.add(abandon);
-      const settle = () => {
-        node.removeEventListener("message", onMessage);
-        window.clearTimeout(timer);
-        jobs.delete(abandon);
-      };
-      const finish = (value: { bitmap: ImageBitmap; width: number; height: number } | null) => {
-        settle();
-        resolve(value);
-      };
-      // A decode this slow is stuck; retire the worker so later files get a fresh one.
-      // Big files get longer (a 50 MB TIFF: 18 s).
-      const timer = window.setTimeout(
-        () => retire(node, undefined),
-        8000 + Math.floor(file.size / 5000),
-      );
-      const onMessage = (event: MessageEvent<DecodeResponse>) => {
-        if (event.data?.id !== id) return;
-        if (event.data.bitmap) {
-          finish({
-            bitmap: event.data.bitmap,
-            width: event.data.width || event.data.bitmap.width,
-            height: event.data.height || event.data.bitmap.height,
-          });
-          return;
-        }
-        if (event.data.error === "memory") {
-          settle();
-          // The worker sends the copy; the fallback is the same "memory" copy from errors.ts.
-          const copy = event.data.message || MEMORY_COPY;
-          reject(new CutoutError("memory", copy));
-          return;
-        }
-        finish(null);
-      };
-      node.addEventListener("message", onMessage);
-      try {
-        node.postMessage({
-          id,
-          file,
-          type: file.type,
-          maxEdge,
-          maxPixels: processingLimits().pixels,
-          maxSide: processingLimits().side,
-        });
-      } catch {
-        finish(null);
+  return await new Promise<DecodeResponse | null>((resolve, reject) => {
+    const jobs = waiting.get(node) ?? new Set<() => void>();
+    waiting.set(node, jobs);
+    const abandon = () => finish(null);
+    jobs.add(abandon);
+    const settle = () => {
+      node.removeEventListener("message", onMessage);
+      window.clearTimeout(timer);
+      jobs.delete(abandon);
+    };
+    const finish = (value: DecodeResponse | null) => {
+      settle();
+      resolve(value);
+    };
+    // A decode this slow is stuck; retire the worker so later files get a fresh one.
+    // Big files get longer (a 50 MB TIFF: 18 s).
+    const timer = window.setTimeout(
+      () => retire(node, undefined),
+      8000 + Math.floor(file.size / 5000),
+    );
+    const onMessage = (event: MessageEvent<DecodeResponse>) => {
+      if (event.data?.id !== id) return;
+      if (event.data.bitmap || event.data.raster || event.data.geometry) {
+        finish(event.data);
+        return;
       }
-    },
-  );
+      if (event.data.error === "memory" || event.data.error === "drawing") {
+        settle();
+        const code = event.data.error;
+        reject(
+          new CutoutError(
+            code,
+            event.data.message || (code === "memory" ? MEMORY_COPY : DRAWING_COPY),
+          ),
+        );
+        return;
+      }
+      finish(null);
+    };
+    node.addEventListener("message", onMessage);
+    try {
+      node.postMessage({
+        id,
+        file,
+        type: file.type,
+        ...(request === "dxf" ? { operation: "dxf" } : { maxEdge: request }),
+        maxPixels: processingLimits().pixels,
+        maxSide: processingLimits().side,
+      });
+    } catch {
+      finish(null);
+    }
+  });
 }
 
 async function rasterToPng(file: File, baseName: string) {
@@ -511,7 +511,7 @@ async function bitmapFromAny(file: File): Promise<ImageBitmap> {
   const tiff = await isTiffBlob(file);
   if (tiff) {
     const decoded = await decodeViaWorker(file, 0);
-    if (decoded) return decoded.bitmap;
+    if (decoded?.bitmap) return decoded.bitmap;
   }
   return bitmapFromBlob(file, processingLimits());
 }
@@ -560,7 +560,7 @@ async function heicToPng(file: File) {
       if (png) return png;
     }
     const decoded = await decodeViaWorker(file, 0);
-    if (decoded) return await fileFromBitmap(decoded.bitmap, baseName);
+    if (decoded?.bitmap) return await fileFromBitmap(decoded.bitmap, baseName);
     const png = await heicToPngLib(file);
     if (png) return new File([png], `${baseName}.png`, { type: "image/png" });
   } catch (error) {
@@ -578,34 +578,6 @@ async function heicToPngLib(file: File) {
   } catch {
     return null;
   }
-}
-
-/** The image type a file's first bytes prove, or null. Only this may pass a file on with an
- *  object URL: a type-less blob of markup opened in its own tab renders as a page on the
- *  app's origin, and looking for "<" missed it behind a form feed or 64 spaces. */
-export function sniffRasterType(head: Uint8Array): string | null {
-  const kind = sniffImage(head);
-  if (kind) return `image/${kind}`;
-  const ascii = (from: number, to: number) => String.fromCharCode(...head.subarray(from, to));
-  if (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a") return "image/gif";
-  if (ascii(0, 2) === "BM") return "image/bmp";
-  const major = isoBmffBrand(head);
-  if (major) {
-    // Some AVIF writers lead with the generic HEIF brand and list "avif" after it.
-    const brands = [major];
-    const end = Math.min(head.length, new DataView(head.buffer, head.byteOffset).getUint32(0));
-    for (let at = 16; at + 4 <= end; at += 4) brands.push(ascii(at, at + 4).toLowerCase());
-    if (brands.some((brand) => AVIF_BRANDS.has(brand))) return "image/avif";
-    if (brands.some((brand) => HEIC_BRANDS.has(brand))) return "image/heic";
-    return null;
-  }
-  // ICO and CUR.
-  if (head[0] === 0 && head[1] === 0 && (head[2] === 1 || head[2] === 2) && head[3] === 0)
-    return "image/x-icon";
-  // JPEG XL, bare or in its container (Safari decodes it).
-  if ((head[0] === 0xff && head[1] === 0x0a) || ascii(4, 12) === "JXL \r\n\x87\n")
-    return "image/jxl";
-  return null;
 }
 
 /** PDF, DXF, DWG or SKP by name or type, in the order the converter (rasterizeCad) checks. */

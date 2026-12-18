@@ -25,9 +25,9 @@ function Guide() {
           opens the camera.
         </p>
         <p>
-          Cutout opens PNG, JPEG, WebP, AVIF, GIF, BMP, HEIC and HEIF, TIFF up to 50 MB and SVG.
-          From PDF, DXF, DWG and SketchUp files it uses the embedded image or preview. The{" "}
-          <a href="/library">Library</a> explains how each format is read.
+          Cutout opens PNG, JPEG, WebP, AVIF, GIF, BMP, HEIC and HEIF, TIFF up to 50 MiB (52,428,800
+          bytes) and SVG. It draws DXF files and opens embedded images or previews from PDF, DWG and
+          SketchUp files. The <a href="/library">Library</a> explains how each format is read.
         </p>
       </DocSection>
 
@@ -41,10 +41,11 @@ function Guide() {
           starts it again.
         </p>
         <p>
-          Under <strong>Adjust → Removal</strong> you can choose how much detail to work for:{" "}
-          <strong>Quick</strong> is one pass, <strong>Auto</strong> also refines small subjects and{" "}
-          <strong>Maximum detail</strong> uses extra crops. <strong>Reprocess this image</strong>{" "}
-          applies the new choice.
+          In <strong>Adjust → Removal</strong>, <strong>Quick</strong> uses one model pass or a fast
+          key. <strong>Auto</strong> also refines small subjects. <strong>Maximum detail</strong>{" "}
+          tries the model first on opaque images and can use more crops. If the model cannot find a
+          subject, a background key can still recover a cutout.{" "}
+          <strong>Reprocess this image</strong> applies your choice.
         </p>
       </DocSection>
 
@@ -59,8 +60,8 @@ function Guide() {
             <dt>Subject</dt>
             <dd>
               Click a piece to remove it, click it again to bring it back, or drag across specks to
-              clean several up at once. <strong>Keep largest</strong> keeps only the main piece.{" "}
-              <strong>Fix area</strong> re-cuts a box you draw at full detail.
+              clean several up at once. <strong>Keep largest only</strong> keeps just the main
+              piece. <strong>Fix area</strong> re-cuts a box you draw at full detail.
             </dd>
           </div>
           <div>
@@ -181,8 +182,8 @@ function Guide() {
             ?src=https://…&amp;preset=amazon&amp;format=webp&amp;bg=white&amp;download=1
           </code>
           . For an image on another site, or a link that downloads automatically, Cutout shows the
-          site and asks first. The address must use HTTPS, the site must allow cross-origin access,
-          SVG is refused and files over 50 MB are refused.
+          site and asks first. Use the image’s final HTTPS address. The site must allow cross-origin
+          access, and the image must be a raster file of 50 MB (50,000,000 bytes) or less.
         </p>
       </DocSection>
 

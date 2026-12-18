@@ -1,5 +1,6 @@
+import { stripExportMetadata } from "../metadata-client.ts";
 import { formatHasQuality, formatMime } from "../formats.ts";
-import { canvas2d, encodeCanvas, pngSize } from "./canvas.ts";
+import { canvas2d, editedMatte, encodeCanvas, pngSize } from "./canvas.ts";
 import { renderCanvas, type RenderInput } from "./render.ts";
 import type { EditSettings } from "./model.ts";
 
@@ -9,18 +10,13 @@ export type Encoded = Readonly<{
   height: number;
   quality: number | null;
   metTarget: boolean;
+  reduced?: boolean;
 }>;
-export function unedited(s: EditSettings) {
+function exportsMatteOnly(s: EditSettings) {
   return (
     s.background.type === "transparent" &&
     s.preset === "original" &&
     !s.shadow &&
-    !s.feather &&
-    !s.choke &&
-    s.strokes.length === 0 &&
-    s.hints.length === 0 &&
-    s.recolors.length === 0 &&
-    s.decontaminate === "off" &&
     s.scale === 100 &&
     s.rotate === 0 &&
     !s.flipX &&
@@ -30,23 +26,55 @@ export function unedited(s: EditSettings) {
   );
 }
 
+export function unedited(s: EditSettings) {
+  return (
+    exportsMatteOnly(s) &&
+    !s.feather &&
+    !s.choke &&
+    s.strokes.length === 0 &&
+    s.hints.length === 0 &&
+    s.recolors.length === 0 &&
+    s.decontaminate === "off"
+  );
+}
+
 export function passthrough(s: EditSettings) {
   return s.exportFormat === "png" && s.targetKB === null && unedited(s);
 }
 
 export async function encodeExport(input: RenderInput, signal?: AbortSignal): Promise<Encoded> {
   signal?.throwIfAborted();
-  if (passthrough(input.settings)) {
-    const size = (await pngSize(input.result)) ?? (await bitmapSize(input.result));
-    if (!size) throw new Error("This image cannot be measured for export.");
+  const { settings, result } = input;
+  const fitsPngTarget =
+    settings.targetKB !== null &&
+    settings.exportFormat === "png" &&
+    result.type === "image/png" &&
+    result.size <= settings.targetKB * 1000 &&
+    unedited(settings);
+  if (fitsPngTarget || passthrough(settings)) {
+    const size = (await pngSize(result)) ?? (fitsPngTarget ? null : await bitmapSize(result));
     signal?.throwIfAborted();
-    return {
-      blob: input.result,
-      width: size.width,
-      height: size.height,
-      quality: null,
-      metTarget: true,
-    };
+    if (size)
+      return {
+        blob: result,
+        width: size.width,
+        height: size.height,
+        quality: null,
+        metTarget: true,
+      };
+    if (!fitsPngTarget) throw new Error("This image cannot be measured for export.");
+  }
+  if (settings.exportFormat === "png" && settings.targetKB === null && exportsMatteOnly(settings)) {
+    const matte = await editedMatte(result, input.source, settings, { tight: false, signal });
+    try {
+      signal?.throwIfAborted();
+      const blob = matte.blob ?? (await matte.encode());
+      signal?.throwIfAborted();
+      if (blob.type === "image/png")
+        return { blob, width: matte.width, height: matte.height, quality: null, metTarget: true };
+    } finally {
+      matte.bitmap?.close();
+    }
   }
   const canvas = await renderCanvas(input, { signal });
   const { settings: s } = input,
@@ -55,6 +83,9 @@ export async function encodeExport(input: RenderInput, signal?: AbortSignal): Pr
   try {
     let quality = formatHasQuality(s.exportFormat) ? s.quality / 100 : null;
     let blob = await encodeCanvas(canvas, mime, quality ?? undefined);
+    const originalWidth = canvas.width,
+      originalHeight = canvas.height,
+      originalQuality = quality;
     signal?.throwIfAborted();
     for (let resize = 0; target !== null && blob.size > target && resize <= 7; resize++) {
       if (quality !== null) {
@@ -107,11 +138,26 @@ export async function encodeExport(input: RenderInput, signal?: AbortSignal): Pr
       height: canvas.height,
       quality,
       metTarget: target === null || blob.size <= target,
+      reduced:
+        canvas.width !== originalWidth ||
+        canvas.height !== originalHeight ||
+        quality !== originalQuality,
     };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+/** Preview, quality checks and archives measure the bytes that will be saved. */
+export async function encodeExportFile(input: RenderInput, signal?: AbortSignal): Promise<Encoded> {
+  const encoded = await encodeExport(input, signal);
+  signal?.throwIfAborted();
+  if (!input.settings.stripMetadata) return encoded;
+  const blob = await stripExportMetadata(encoded.blob);
+  signal?.throwIfAborted();
+  const target = input.settings.targetKB;
+  return { ...encoded, blob, metTarget: target === null || blob.size <= target * 1000 };
 }
 
 async function bitmapSize(blob: Blob) {

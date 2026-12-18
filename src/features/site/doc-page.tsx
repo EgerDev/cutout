@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
 import { Mark, SITE_LINKS, SiteRail } from "./site-rail";
+import { ThemeToggle } from "./theme-toggle";
 import { APP_NAME } from "@/lib/brand";
 
 /**
@@ -26,18 +27,21 @@ export function DocPage({
           <Mark className="size-5 shrink-0" />
           <span>{APP_NAME}</span>
         </Link>
-        <nav aria-label="Documentation sections" className="doc-nav">
-          {SITE_LINKS.map((link) => (
-            <Link
-              key={link.to}
-              to={link.to}
-              activeProps={{ "aria-current": "page" }}
-              className="doc-nav-link"
-            >
-              {link.label}
-            </Link>
-          ))}
-        </nav>
+        <div className="doc-header-end">
+          <nav aria-label="Documentation sections" className="doc-nav">
+            {SITE_LINKS.map((link) => (
+              <Link
+                key={link.to}
+                to={link.to}
+                activeProps={{ "aria-current": "page" }}
+                className="doc-nav-link"
+              >
+                {link.label}
+              </Link>
+            ))}
+          </nav>
+          <ThemeToggle />
+        </div>
       </header>
 
       <article className="doc-article">

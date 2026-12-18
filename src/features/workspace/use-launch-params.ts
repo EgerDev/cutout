@@ -165,7 +165,12 @@ async function runLaunch(plan: LaunchPlan, signal = new AbortController().signal
     if (plan.src && !cancelled) {
       const { fetchLaunchSource } = await import("@/lib/url-api");
       if (!current()) return;
-      const file = await Promise.race([fetchLaunchSource(plan.src, plan.name), cancellation]);
+      // `ingestion` aborts on every cancel path (Stop, a newer launch, selection, reset,
+      // unmount), so the download itself ends instead of finishing unseen.
+      const file = await Promise.race([
+        fetchLaunchSource(plan.src, plan.name, ingestion.signal),
+        cancellation,
+      ]);
       if (!file || !current()) return;
       mode = "ingest";
       drop++; // ingest claims this drop synchronously, before validating/converting its source.

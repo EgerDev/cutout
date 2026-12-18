@@ -1,25 +1,43 @@
-// A native delete can succeed after its caller has already rejected on blocked.
-// Keep that lifetime in the data layer, independent of mounted workspace controls.
-let generation = 0;
-const listeners = new Set<() => void>();
-// Anonymous, durable fencing token: never contains images or editor settings.
+// Both receipts contain random identifiers only. The saved flag was "1" in older builds.
+export const SAVED_FLAG = "cutout.saved";
 const DELETION_KEY = "cutout:workspace-deleted";
+type Change = "deleted" | "replaced";
+let generation = 0;
+const listeners = new Set<(change: Change) => void>();
 let watching = false;
 let observedDeletion: string | null | undefined;
+let observedSave: string | null | undefined;
 
-function notifyDeleted() {
-  ++generation;
-  for (const listener of listeners) listener();
+export function sessionNonce() {
+  return (
+    crypto.randomUUID?.() ??
+    Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) =>
+      n.toString(16).padStart(8, "0"),
+    ).join("")
+  );
 }
 
-function syncDeletion() {
+function notify(change: Change) {
+  ++generation;
+  for (const listener of listeners) listener(change);
+}
+
+export function deletionFence() {
+  return localStorage.getItem(DELETION_KEY);
+}
+
+function syncReceipts() {
   try {
-    const current = localStorage.getItem(DELETION_KEY);
-    const changed = observedDeletion !== undefined && current !== observedDeletion;
-    observedDeletion = current;
-    if (changed) notifyDeleted();
+    const deletion = deletionFence()?.split("|")[0] || null;
+    const saved = localStorage.getItem(SAVED_FLAG);
+    const deleted = observedDeletion !== undefined && deletion !== observedDeletion;
+    const replaced = observedSave !== undefined && saved !== observedSave;
+    observedDeletion = deletion;
+    observedSave = saved;
+    if (deleted || (replaced && !saved)) notify("deleted");
+    else if (replaced) notify("replaced");
   } catch {
-    // IndexedDB can still work when localStorage is unavailable.
+    /* Storage may be unavailable. */
   }
 }
 
@@ -27,19 +45,21 @@ function watchOtherTabs() {
   if (watching || typeof window === "undefined" || typeof window.addEventListener !== "function")
     return;
   watching = true;
+  window.addEventListener("pageshow", syncReceipts);
+  window.addEventListener("focus", syncReceipts);
   window.addEventListener("storage", (event) => {
-    if (event.key === DELETION_KEY || event.key === null) syncDeletion();
+    if (event.key === DELETION_KEY || event.key === SAVED_FLAG || event.key === null)
+      syncReceipts();
   });
 }
 
 export function localWorkspaceGeneration() {
   watchOtherTabs();
-  // Storage events can be delayed in a background tab. Fence writes synchronously too.
-  syncDeletion();
+  syncReceipts();
   return generation;
 }
 
-export function onLocalWorkspaceDeleted(listener: () => void) {
+export function onLocalWorkspaceChanged(listener: (change: Change) => void) {
   watchOtherTabs();
   listeners.add(listener);
   return () => {
@@ -47,13 +67,30 @@ export function onLocalWorkspaceDeleted(listener: () => void) {
   };
 }
 
+export function localWorkspaceReplaced() {
+  notify("replaced");
+}
+
+export function localWorkspaceSaved(id: string) {
+  localStorage.setItem(SAVED_FLAG, id);
+  observedSave = id;
+}
+
+export function fencePendingSaves() {
+  const previous = deletionFence()?.split("|")[0] ?? "";
+  // IndexedDB can service a queued upgrade before delivering deleteDatabase's success callback.
+  localStorage.setItem(DELETION_KEY, previous + "|" + sessionNonce());
+}
+
 export function localWorkspaceDeleted() {
   try {
-    const nonce = crypto.randomUUID();
+    const nonce = sessionNonce();
     localStorage.setItem(DELETION_KEY, nonce);
+    localStorage.removeItem(SAVED_FLAG);
     observedDeletion = nonce;
+    observedSave = null;
   } catch {
     /* Storage may be unavailable. */
   }
-  notifyDeleted();
+  notify("deleted");
 }

@@ -100,6 +100,47 @@ test("raster exports preserve odd dimensions and alpha or specifically refuse no
 });
 
 const pairs = (...values) => values.join("\n") + "\n";
+
+test("a PNG size target preserves edits and downsizes an oversized original", async () => {
+  const browser = await launchChrome();
+  try {
+    const page = await browser.newPage();
+    await page.goto(appUrl);
+    const result = await page.evaluate(async () => {
+      const { encodeExport } = await import("/src/lib/editor/export.ts");
+      const { defaults } = await import("/src/lib/editor/model.ts");
+      const canvas = new OffscreenCanvas(256, 128);
+      const context = canvas.getContext("2d");
+      const pixels = context.createImageData(128, 128);
+      crypto.getRandomValues(pixels.data);
+      context.putImageData(pixels, 0, 0);
+      const result = await canvas.convertToBlob({ type: "image/png" });
+      const source = new File([result], "subject.png", { type: result.type });
+      const encode = (patch) =>
+        encodeExport({ source, result, settings: { ...defaults, ...patch } });
+      const edited = await encode({
+        targetKB: Math.ceil(result.size / 1000),
+        background: { type: "color", color: "#00ff00" },
+      });
+      const bitmap = await createImageBitmap(edited.blob);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      const small = await encode({ targetKB: 1 });
+      return {
+        background: [...context.getImageData(240, 64, 1, 1).data],
+        originalBytes: result.size,
+        bytes: small.blob.size,
+        width: small.width,
+        metTarget: small.metTarget,
+      };
+    });
+    assert.deepEqual(result.background, [0, 255, 0, 255]);
+    assert.ok(result.originalBytes > 1000 && result.width < 256);
+    assert.equal(result.metTarget, result.bytes <= 1000);
+  } finally {
+    await browser.close();
+  }
+});
 const line = (x1, y1, x2, y2) => pairs(0, "LINE", 10, x1, 20, y1, 11, x2, 21, y2);
 const drawing = (blocks, entities) =>
   pairs(0, "SECTION", 2, "BLOCKS") +
@@ -108,51 +149,91 @@ const drawing = (blocks, entities) =>
   entities +
   pairs(0, "ENDSEC", 0, "EOF");
 
-test("DXF nested rotated inserts preserve block origins and scale like flattened geometry", async () => {
-  const browser = await launchChrome();
-  try {
-    const page = await browser.newPage();
-    await page.goto(appUrl);
-    const blocks =
-      pairs(0, "BLOCK", 2, "A", 10, 2, 20, 3) +
-      line(2, 3, 12, 8) +
-      pairs(0, "ENDBLK") +
-      pairs(0, "BLOCK", 2, "B", 10, 0, 20, 0, 0, "INSERT", 2, "A", 10, 10, 20, 0, 0, "ENDBLK");
-    const anchor = line(0, 0, 100, 100);
-    const nested = drawing(
-      blocks,
-      anchor + pairs(0, "INSERT", 2, "B", 10, 30, 20, 40, 41, 2, 42, 3, 50, 90),
-    );
-    const flat = drawing("", anchor + line(30, 60, 15, 80));
-    const result = await page.evaluate(
-      async ({ nested, flat }) => {
-        const { toProcessableFile } = await import("/src/lib/files.ts");
-        const images = [];
-        for (const dxf of [nested, flat]) {
-          const file = await toProcessableFile(new File([dxf], "drawing.dxf"));
-          const bitmap = await createImageBitmap(file);
-          const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-          const context = canvas.getContext("2d");
-          context.drawImage(bitmap, 0, 0);
-          images.push(context.getImageData(0, 0, bitmap.width, bitmap.height).data);
-          bitmap.close();
-        }
-        let differentPixels = 0;
-        for (let i = 0; i < images[0].length; i += 4)
-          if (images[0][i] !== images[1][i]) differentPixels += 1;
-        return { differentPixels };
-      },
-      { nested, flat },
-    );
-    assert.equal(
-      result.differentPixels,
-      0,
-      "nested drawing must match independently flattened coordinates",
-    );
-  } finally {
-    await browser.close();
-  }
-});
+for (const mode of ["worker painting", "page painting", "workers unavailable"]) {
+  test(`DXF nested rotated inserts preserve their geometry with ${mode}`, async () => {
+    const browser = mode === "page painting" ? await webkit.launch() : await launchChrome();
+    try {
+      const page = await browser.newPage();
+      if (mode === "workers unavailable") {
+        await page.addInitScript(() => {
+          window.Worker = class {
+            constructor() {
+              throw new DOMException("Workers unavailable", "NotSupportedError");
+            }
+          };
+        });
+      }
+      if (mode === "page painting") {
+        // Older workers can parse DXF but lack OffscreenCanvas 2D.
+        await page.context().route("**/decode-worker.ts*", async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({
+            response,
+            body: "self.OffscreenCanvas = undefined;\n" + (await response.text()),
+          });
+        });
+      }
+      await page.goto(new URL("manifest.webmanifest", appUrl).href);
+      const blocks =
+        pairs(0, "BLOCK", 2, "A", 10, 2, 20, 3) +
+        line(2, 3, 12, 8) +
+        pairs(0, "ENDBLK") +
+        pairs(0, "BLOCK", 2, "B", 10, 0, 20, 0, 0, "INSERT", 2, "A", 10, 10, 20, 0, 0, "ENDBLK");
+      const anchor = line(0, 0, 100, 100);
+      const nested = drawing(
+        blocks,
+        anchor + pairs(0, "INSERT", 2, "B", 10, 30, 20, 40, 41, 2, 42, 3, 50, 90),
+      );
+      const flat = drawing("", anchor + line(30, 60, 15, 80));
+      const result = await page.evaluate(
+        async ({ nested, flat }) => {
+          const { toProcessableFile } = await import("/src/lib/files.ts");
+          let jobs = 0;
+          let geometryReplies = 0;
+          const post = Worker.prototype.postMessage;
+          Worker.prototype.postMessage = function (message, ...args) {
+            if (message?.operation === "dxf") {
+              jobs++;
+              this.addEventListener(
+                "message",
+                (event) => {
+                  if (event.data.geometry) geometryReplies++;
+                },
+                { once: true },
+              );
+            }
+            return post.call(this, message, ...args);
+          };
+          const images = [];
+          for (const dxf of [nested, flat]) {
+            const file = await toProcessableFile(new File([dxf], "drawing.dxf"));
+            const bitmap = await createImageBitmap(file);
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext("2d");
+            context.drawImage(bitmap, 0, 0);
+            images.push(context.getImageData(0, 0, bitmap.width, bitmap.height).data);
+            bitmap.close();
+          }
+          let differentPixels = 0;
+          for (let i = 0; i < images[0].length; i += 4)
+            if (images[0][i] !== images[1][i]) differentPixels += 1;
+          return { differentPixels, jobs, geometryReplies, ink: images[0][(800 * 1600 + 800) * 4] };
+        },
+        { nested, flat },
+      );
+      assert.equal(result.jobs, mode === "workers unavailable" ? 0 : 2);
+      assert.equal(result.geometryReplies, mode === "page painting" ? 2 : 0);
+      assert.ok(result.ink < 64, "the central diagonal is painted");
+      assert.equal(
+        result.differentPixels,
+        0,
+        "nested drawing must match independently flattened coordinates",
+      );
+    } finally {
+      await browser.close();
+    }
+  });
+}
 
 test("drawing ingest extracts PDF RGB streams and embedded DWG/SKP previews", async (t) => {
   const compressed = deflateSync(Buffer.from([255, 0, 0, 0, 255, 0]));

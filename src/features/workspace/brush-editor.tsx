@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { Redo2, Undo2 } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { Brush, Eraser, Redo2, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
@@ -17,6 +17,7 @@ import { isTypingTarget } from "@/lib/utils";
 import type { Point, Stroke } from "@/lib/editor/model";
 import { EditorDialog } from "./editor-dialog";
 import { EditorGuide } from "./editor-guide";
+import { ModeTile, OriginalToggle } from "./editor-panel";
 import { surfaceWidth, useCanvasZoom } from "./use-canvas-zoom";
 import { ZoomControls } from "./zoom-controls";
 
@@ -43,6 +44,22 @@ type Draft = Readonly<{
 
 const MAX_STROKES = 500;
 const SIZE_STEPS = 1000;
+/** Size presets as fractions of the image's short side, with the dot drawn on each chip. */
+const SIZE_PRESETS = [
+  [0.01, 4],
+  [0.025, 7],
+  [0.05, 11],
+  [0.1, 17],
+  [0.2, 26],
+] as const;
+/** Edge presets: softness in percent (0 is a hard edge, 100 fades from the centre). */
+const EDGE_PRESETS = [
+  ["Hard", 0],
+  ["Soft", 50],
+  ["Feather", 100],
+] as const;
+/** One scale for the readout: the chips name the presets, the value says how soft. */
+const edgeLabel = (softness: number) => (softness ? `Soft ${softness}%` : "Hard");
 /** Size slider is logarithmic: fine control for small brushes, still reaching 30%. */
 const sizeAt = (step: number) => MIN_SIZE * (MAX_SIZE / MIN_SIZE) ** (step / SIZE_STEPS);
 const stepOf = (size: number) =>
@@ -207,21 +224,23 @@ export function BrushEditor({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey) return;
+      if (event.defaultPrevented || event.isComposing) return;
       if (isTypingTarget(event.target)) return;
-      if (document.querySelector(".editor-dialog :popover-open")) return;
+      if (document.querySelector('.editor-guide[data-state="open"]')) return;
       const key = event.key.toLowerCase();
+      // Option and AltGr produce the bracket characters on several keyboard layouts.
+      if ((key === "[" || key === "]") && !event.metaKey && (!event.ctrlKey || event.altKey)) {
+        event.preventDefault();
+        setSize((value) => clampSize(value * (key === "]" ? 1.2 : 1 / 1.2)));
+        showSize();
+        return;
+      }
+      if (event.altKey) return;
       if (event.metaKey || event.ctrlKey) {
         if (event.repeat || (key !== "z" && key !== "y")) return;
         event.preventDefault();
         if (key === "y" || event.shiftKey) redo();
         else undo();
-        return;
-      }
-      if (key === "[" || key === "]") {
-        event.preventDefault();
-        setSize((value) => clampSize(value * (key === "]" ? 1.2 : 1 / 1.2)));
-        showSize();
         return;
       }
       if (event.repeat) return;
@@ -457,9 +476,11 @@ export function BrushEditor({
 
   const count = strokes?.length ?? 0;
   const shortSide = Math.min(item?.width ?? 0, item?.height ?? 0);
-  const sizeLabel = shortSide
-    ? `${Math.max(1, Math.round(size * shortSide))} px`
-    : `${(size * 100).toFixed(1)}%`;
+  const presetLabel = (fraction: number) =>
+    shortSide
+      ? `${Math.max(1, Math.round(fraction * shortSide))} px`
+      : `${(fraction * 100).toFixed(1)}%`;
+  const sizeLabel = presetLabel(size);
   const status =
     error ||
     (!ready
@@ -471,30 +492,129 @@ export function BrushEditor({
       open={open}
       onOpenChange={onOpenChange}
       title="Brush"
-      description="Paint away what shouldn’t be there, or restore what the cutout lost. Nothing changes until you apply."
+      description="Nothing changes until you apply."
+      actions={<EditorGuide title="How the brush works" items={BRUSH_GUIDE} />}
       wide
     >
-      {/* The tool column: layout-neutral (display: contents) except beside the canvas on a
-          phone held sideways, where it scrolls on its own between the title and Apply. */}
+      {/* The tool panel: a column beside the canvas on a desktop, rows under it on a phone. */}
       <div className="editor-side">
-        <div className="editor-actions">
-          <div role="group" aria-label="Brush mode" className="editor-tools">
-            <Button
-              aria-pressed={mode === "erase"}
-              title="Erase (E)"
-              onClick={() => setMode("erase")}
-            >
-              Erase
-            </Button>
-            <Button
-              aria-pressed={mode === "restore"}
-              title="Restore (R)"
-              onClick={() => setMode("restore")}
-            >
-              Restore
-            </Button>
+        <div className="editor-section editor-mode">
+          <div className="editor-section-label" aria-hidden="true">
+            Mode
           </div>
-          <span className="editor-spacer" />
+          <div role="group" aria-label="Brush mode" className="editor-tools mode-tiles">
+            <ModeTile
+              icon={Eraser}
+              label="Erase"
+              hint="Paint away what shouldn’t be there"
+              keycap="E"
+              pressed={mode === "erase"}
+              onClick={() => setMode("erase")}
+            />
+            <ModeTile
+              icon={Brush}
+              label="Restore"
+              hint="Bring back what the cutout lost"
+              keycap="R"
+              pressed={mode === "restore"}
+              onClick={() => setMode("restore")}
+            />
+          </div>
+        </div>
+        <div className="editor-section editor-settings">
+          <div className="editor-section-head" aria-hidden="true">
+            <span className="editor-section-label">Brush</span>
+            <span className="key-hint">
+              <kbd>[</kbd>
+              <kbd>]</kbd>
+              size
+            </span>
+          </div>
+          <div className="brush-control">
+            <div className="brush-control-head">
+              <span>Size</span>
+              <output>{sizeLabel}</output>
+            </div>
+            <div role="group" aria-label="Size presets" className="brush-chips size-chips">
+              {SIZE_PRESETS.map(([preset, dot]) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className="brush-chip size-chip"
+                  aria-pressed={Math.abs(size - preset) / preset < 0.01}
+                  aria-label={`Size ${presetLabel(preset)}`}
+                  title={presetLabel(preset)}
+                  onClick={() => {
+                    setSize(preset);
+                    showSize(preset);
+                  }}
+                >
+                  <span className="size-dot" style={{ width: dot, height: dot }} />
+                </button>
+              ))}
+            </div>
+            <input
+              className="brush-range"
+              aria-label="Brush size"
+              aria-keyshortcuts="[ ]"
+              type="range"
+              min="0"
+              max={SIZE_STEPS}
+              value={stepOf(size)}
+              style={{ "--fill": `${(stepOf(size) / SIZE_STEPS) * 100}%` } as CSSProperties}
+              onChange={(e) => {
+                const next = sizeAt(Number(e.target.value));
+                setSize(next);
+                showSize(next);
+              }}
+            />
+          </div>
+          <div className="brush-control">
+            <div className="brush-control-head">
+              <span>Edge</span>
+              <output>{edgeLabel(softness)}</output>
+            </div>
+            <div role="group" aria-label="Edge presets" className="brush-chips edge-chips">
+              {EDGE_PRESETS.map(([label, value]) => (
+                <button
+                  key={label}
+                  type="button"
+                  className="brush-chip edge-chip"
+                  aria-pressed={softness === value}
+                  onClick={() => setSoftness(value)}
+                >
+                  <span
+                    className="edge-dab"
+                    aria-hidden="true"
+                    style={{
+                      background: `radial-gradient(circle closest-side, var(--color-fg) ${100 - value}%, transparent 100%)`,
+                    }}
+                  />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+            <input
+              className="brush-range edge-range"
+              aria-label="Edge softness"
+              type="range"
+              min="0"
+              max="100"
+              value={softness}
+              onChange={(e) => setSoftness(Number(e.target.value))}
+            />
+          </div>
+          <p role="status" className={`editor-note${note ? "" : " is-hint"}`}>
+            {note ||
+              (mode === "erase"
+                ? "Paint over what shouldn’t be there. A soft edge blends into hair and fur."
+                : "The faded photo shows what you can bring back: paint over it to restore.")}
+          </p>
+        </div>
+        <div className="editor-section editor-history-section">
+          <div className="editor-section-label" aria-hidden="true">
+            History
+          </div>
           {/* One unit, so a wrapping tool row never splits Undo from Redo. */}
           <span className="editor-history">
             <Button
@@ -516,63 +636,6 @@ export function BrushEditor({
               <Redo2 className="size-4" />
             </Button>
           </span>
-          <Button
-            aria-pressed={original}
-            onClick={() => setOriginal(!original)}
-            aria-label="Show original"
-          >
-            <span className="label-full">Show original</span>
-            <span className="label-short">Original</span>
-          </Button>
-          <Button popoverTarget="brush-guide">Guide</Button>
-        </div>
-        <EditorGuide id="brush-guide" title="How the brush works" items={BRUSH_GUIDE} />
-        <div className="brush-tip-row">
-          <span
-            className="brush-tip"
-            aria-hidden="true"
-            style={{
-              background: `radial-gradient(circle closest-side, var(--color-fg) ${hardness}%, transparent 100%)`,
-            }}
-          />
-          <label className="brush-slider">
-            <span>
-              Size <output>{sizeLabel}</output>
-            </span>
-            <input
-              aria-label="Brush size"
-              type="range"
-              min="0"
-              max={SIZE_STEPS}
-              value={stepOf(size)}
-              onChange={(e) => {
-                const next = sizeAt(Number(e.target.value));
-                setSize(next);
-                showSize(next);
-              }}
-            />
-          </label>
-          <label className="brush-slider">
-            <span>
-              Edge <output>{softness ? `Soft ${softness}%` : "Hard"}</output>
-            </span>
-            <input
-              aria-label="Edge softness"
-              type="range"
-              min="0"
-              max="100"
-              value={softness}
-              onChange={(e) => setSoftness(Number(e.target.value))}
-            />
-          </label>
-        </div>
-        <div className="editor-meta">
-          <p role="status" className="text-xs text-muted">
-            {note ||
-              (mode === "erase"
-                ? "Paint over what shouldn’t be there. A soft edge blends into hair and fur."
-                : "The faded photo shows what you can bring back: paint over it to restore.")}
-          </p>
         </div>
       </div>
       <div className="canvas-stage">
@@ -621,10 +684,11 @@ export function BrushEditor({
             </div>
           </div>
         </div>
+        <OriginalToggle pressed={original} onClick={() => setOriginal(!original)} />
         <ZoomControls {...zoomer} />
       </div>
       <div className="editor-footer">
-        <p role="status" aria-live="polite" className="text-sm">
+        <p role="status" aria-live="polite" className="editor-status">
           {status}
         </p>
         <Button variant="secondary" onClick={() => onOpenChange(false)}>

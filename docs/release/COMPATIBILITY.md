@@ -1,7 +1,8 @@
 # Browser and device compatibility
 
-What was observed on 2026-11-27 against `3b18556` and this branch's fixes (through
-`8686195`), and how. The supported-browser promise is in the
+The 2026-11-27 checks covered baseline `3b18556` and the frontend audit branch through
+`8686195`. The release line incorporated those fixes at `af60ab0`. Each result below
+identifies the environment used in that audit. The supported-browser promise is in the
 [README](../../README.md#supported-browsers); the
 recorded platform receipts are in [../release-status.md](../release-status.md). This file
 adds the frontend/UX evidence from [PRODUCT_AUDIT.md](PRODUCT_AUDIT.md) and names what
@@ -67,7 +68,7 @@ while connecting to a Safari instance`).
 
 ## Additional native browser check
 
-Headed Microsoft Edge Stable 158.0.4370.45, running ARM64 on the M4, imported the local project sample, removed its background with Apple WebGPU and downloaded a transparent 1024 × 1365 PNG at `fceafbc`. The file contained 35,120 partially transparent pixels. The test exercised the browser download fallback. The native Save dialog remains unverified. [Run details](PROGRESS.md)
+Headed Microsoft Edge Stable 158.0.4370.45, running ARM64 on the M4, imported the local project sample, removed its background with Apple WebGPU and downloaded a transparent 1024 × 1365 PNG on release-preparation build `fceafbc` (outside the release line). The file contained 35,120 partially transparent pixels. The test exercised the browser download fallback. The native Save dialog remains unverified. [Run details](PROGRESS.md)
 
 ## Reduced motion and final browser receipts
 

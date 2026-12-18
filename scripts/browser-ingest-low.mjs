@@ -1,3 +1,4 @@
+import { expectConfirm } from "./e2e/cutout-result.mjs";
 // Owned ingest/metadata controls. Native engines, production CSP, no page source imports.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -576,16 +577,20 @@ for (const engine of ["chromium", "webkit"]) {
         await poll(page, () => Boolean(window.__held));
         if (change === "drop") {
           // Exercise the actual document drop handler, after consent has closed its dialog.
-          await page.evaluate(
-            (bytes) => {
-              const dt = new DataTransfer();
-              dt.items.add(new File([Uint8Array.from(bytes)], "own.png", { type: "image/png" }));
-              document.dispatchEvent(
-                new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }),
-              );
-            },
-            [...graphic],
-          );
+          await dialog.waitFor({ state: "hidden" });
+          await Promise.all([
+            expectConfirm(page, /Replace the open images/),
+            page.evaluate(
+              (bytes) => {
+                const dt = new DataTransfer();
+                dt.items.add(new File([Uint8Array.from(bytes)], "own.png", { type: "image/png" }));
+                document.dispatchEvent(
+                  new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }),
+                );
+              },
+              [...graphic],
+            ),
+          ]);
           await poll(
             page,
             () =>

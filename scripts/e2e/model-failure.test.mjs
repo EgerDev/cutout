@@ -17,7 +17,7 @@ test(
       appCandidates("http://127.0.0.1:8081/", "http://127.0.0.1:8080/"),
     );
     if (!appUrl) return;
-    const browser = await launchChrome();
+    const browser = await launchChrome({ bypassCSP: false });
     t.after(() => browser.close());
     const context = await browser.newContext();
     const page = await context.newPage();

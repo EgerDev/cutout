@@ -8,7 +8,6 @@ import {
 import { preserveSavedReferences } from "./workspace-saved.ts";
 import type { EditSettings, SettingsMap } from "./editor/model.ts";
 import { restoreSettings, shareBackgrounds } from "./editor/model";
-import { defaults } from "./editor/model";
 import { revoke, closePreview } from "./editor/resources";
 import { runtime, PREVIEW_CONCURRENCY, cancelWorkspaceJobs } from "./workspace-runtime";
 import { runQueue } from "./workspace-queue";
@@ -16,6 +15,7 @@ import { hydratePreview } from "./workspace-ingest";
 import { runPool } from "./pool";
 import { clearSourceBitmapCache } from "./editor/canvas";
 import { rasterizeSvgFile } from "./files";
+import { messageFor } from "./errors";
 
 const restoredBlobs = new WeakSet<Blob>();
 const detachedBlobs = new WeakMap<Blob, Blob>();
@@ -150,32 +150,41 @@ export function resetWorkspace(
 export async function resumeWorkspace(snapshot: SavedSession, store: WorkspaceStore) {
   const job = runtime.job;
   const drop = runtime.drop;
-  // Workspaces saved before SVG was rasterised at ingest can still hold SVG sources or
-  // backgrounds; one that cannot be drawn is dropped rather than exposed, and one bad image
-  // must not cost the user the rest of the workspace.
-  const [restored, backgrounds] = await Promise.all([
-    Promise.all(
-      snapshot.items.map(async (saved, index) => {
-        const source = await rasterizeSvgFile(
-          new File([saved.source], saved.name, { type: saved.source.type }),
-        ).catch(() => null);
-        return source ? { saved, source, index } : null;
-      }),
-    ),
-    // A background shared by several items comes back as one Blob, as it was before the save.
-    shareBackgrounds(
-      snapshot.items.map((saved) => saved.settings.backgroundBlob),
-      (blob) => rasterizeSvgFile(new File([blob], "background", { type: blob.type })),
-    ),
-  ]);
   // Validation can outlive a new upload or reset; only the original workspace may be replaced.
-  if (runtime.job !== job || runtime.drop !== drop)
-    throw new Error("The workspace changed while restoring. Try again from an empty workspace.");
+  const current = () => runtime.job === job && runtime.drop === drop;
+  const assertCurrent = () => {
+    if (!current())
+      throw new Error("The workspace changed while restoring. Try again from an empty workspace.");
+  };
+  // Validate before minting URLs, including SVGs stored by older versions.
+  const restored: ({ source: File; index: number; saved: SavedSession["items"][number] } | null)[] =
+    [];
+  await runPool([...snapshot.items.keys()], PREVIEW_CONCURRENCY, async (index) => {
+    if (!current()) return;
+    const saved = snapshot.items[index]!;
+    const source = await rasterizeSvgFile(
+      new File([saved.source], saved.name, { type: saved.source.type }),
+    ).catch(() => null);
+    restored[index] = source ? { saved, source, index } : null;
+  });
+  assertCurrent();
   const kept = restored.filter((entry) => entry !== null);
   if (kept.length === 0) throw new Error("Nothing in this saved workspace could be restored.");
+  const backgrounds = await shareBackgrounds(
+    kept.map(({ saved }) => saved.settings.backgroundBlob),
+    async (blob) => {
+      assertCurrent();
+      return rasterizeSvgFile(new File([blob], "background", { type: blob.type }));
+    },
+  );
+  assertCurrent();
   store.getState().reset();
   const token = runtime.job;
   const items: QueueItem[] = kept.map(({ saved, source }, index) => {
+    const cancelled = saved.disposition === "stopped";
+    const failed = saved.disposition === "failed";
+    const pending =
+      saved.disposition === "pending" || (saved.disposition === undefined && !saved.result);
     return {
       id: `${token}-${index}`,
       name: source.name,
@@ -186,16 +195,17 @@ export async function resumeWorkspace(snapshot: SavedSession, store: WorkspaceSt
       resultUrl: saved.result ? URL.createObjectURL(saved.result) : null,
       width: saved.width,
       height: saved.height,
-      status: saved.result ? "done" : "queued",
+      status: pending ? "queued" : saved.result ? "done" : "error",
+      ...(cancelled ? { cancelled: true, error: "Stopped.", retryable: true } : {}),
+      ...(failed || (!pending && !saved.result && !cancelled)
+        ? { error: saved.error || messageFor("sample"), retryable: saved.retryable }
+        : {}),
     };
   });
   const settings = Object.fromEntries(
-    items.map((item, index) => [
-      item.id,
-      restoreSettings({
-        ...(kept[index]?.saved.settings ?? defaults),
-        backgroundBlob: backgrounds[kept[index]?.index ?? -1] ?? null,
-      }),
+    kept.map(({ saved }, index) => [
+      items[index]!.id,
+      restoreSettings(saved.settings, backgrounds[index] ?? null),
     ]),
   );
   for (const item of items) {
@@ -223,22 +233,38 @@ export async function resumeWorkspace(snapshot: SavedSession, store: WorkspaceSt
     };
   });
   const active = kept.findIndex((entry) => entry.index === snapshot.activeIndex);
-  const activeId = items[Math.max(0, active)]?.id ?? null;
+  const selected = items[Math.max(0, active)]!;
   const skipped = snapshot.items.length - kept.length;
+  const failedBackgrounds = items.filter(({ id }) => {
+    const { background, backgroundBlob, backgroundImageUrl } = settings[id]!;
+    return !backgroundImageUrl && (backgroundBlob || background.type === "image");
+  });
+  const warnings = [];
+  if (skipped)
+    warnings.push(
+      skipped === 1
+        ? "One saved image couldn’t be restored and was left out."
+        : `${skipped} saved images couldn’t be restored and were left out.`,
+    );
+  if (failedBackgrounds.length)
+    warnings.push(
+      `Couldn’t restore the saved background for ${failedBackgrounds.map((item) => item.name).join(", ")}. Choose a replacement background in Adjust.`,
+    );
+  const pending = items.some((item) => item.status === "queued");
+  runtime.runAbort = new AbortController();
   store.setState({
     items,
     settings,
-    activeId,
-    phase: items.some((i) => i.status === "queued") ? "processing" : "result",
-    errorMessage:
-      skipped === 0
-        ? null
-        : skipped === 1
-          ? "One saved image couldn’t be restored and was left out."
-          : `${skipped} saved images couldn’t be restored and were left out.`,
+    activeId: selected.id,
+    removalMode: snapshot.removalMode ?? "auto",
+    phase: pending
+      ? "processing"
+      : items.some((item) => item.status === "done")
+        ? "result"
+        : "error",
+    errorMessage: warnings.join(" ") || (!selected.cancelled && selected.error) || null,
   });
-  runtime.runAbort = new AbortController();
-  void runQueue(token, store.getState, store.setState);
+  if (pending) void runQueue(token, store.getState, store.setState);
   void runPool(items, PREVIEW_CONCURRENCY, (item) =>
     hydratePreview(token, item.id, item.source, store.getState, store.setState),
   );

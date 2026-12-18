@@ -296,8 +296,8 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
           </select>
         </label>
         <p className="edit-note">
-          Quick is one pass. Auto refines small subjects. Maximum uses extra crops. Reprocess to
-          apply a new detail level to this image.
+          Quick uses one model pass or a fast key. Auto refines small subjects. Maximum tries the
+          model first on opaque images and allows more crops. Reprocess to apply your choice.
         </p>
         <div className="editor-actions">
           <Button

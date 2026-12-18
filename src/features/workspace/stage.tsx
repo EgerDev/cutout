@@ -17,6 +17,7 @@ import {
   type StageGpu,
   type StageBackend,
 } from "@/lib/stage-gpu";
+import { subscribeTheme, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { liveBitmap, retainPreview } from "@/lib/editor/resources";
 
@@ -62,6 +63,7 @@ export function Stage({
   const [settled, setSettled] = useState(false);
   const [gpuOn, setGpuOn] = useState(false);
   const [invertChecker, setInvertChecker] = useState(false);
+  const theme = useTheme();
   const resultImage = useDecodedImage(resultUrl);
   const sourceImage = useDecodedImage(sourceUrl);
 
@@ -86,7 +88,8 @@ export function Stage({
     return () => {
       live = false;
     };
-  }, [resultImage]);
+    // The flip compares the subject with the theme's checker, so a theme change re-checks.
+  }, [resultImage, theme]);
 
   useEffect(() => {
     if (preview || resultUrl || resultBitmap) {
@@ -195,8 +198,7 @@ export function Stage({
         raf = 0;
       }
     };
-    const theme = matchMedia("(prefers-color-scheme: dark)");
-    theme.addEventListener("change", schedule);
+    const stopTheme = subscribeTheme(schedule);
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("resize", schedule);
     canvas.addEventListener("contextlost", schedule);
@@ -209,7 +211,7 @@ export function Stage({
       dead = true;
       scheduleRef.current = () => {};
       cancelAnimationFrame(raf);
-      theme.removeEventListener("change", schedule);
+      stopTheme();
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("resize", schedule);
       canvas.removeEventListener("contextlost", schedule);

@@ -207,19 +207,18 @@ The production Content-Security-Policy allows HTTPS connections. Plain HTTP mirr
 
 Rehearse the full cycle once on a staging deployment (or a throwaway Compose stack behind a staging name) before relying on it; an incident is the wrong time to learn the order.
 
-1. **Record what is serving.** `/version.json` names the running build; the image digest pins the artifact:
+1. **Record what is serving.** `/version.json` names the running build. Record its local image ID:
 
    ```sh
    curl --fail https://cutout.example.com/version.json
-   docker image inspect "$CUTOUT_IMAGE" -f '{{index .RepoDigests 0}}'   # released image
-   docker compose images app                                          # local build's image ID
+   docker inspect --format '{{.Image}}' "$(docker compose ps -q app)"
    ```
 
-   `ghcr.io/egerdev/cutout@sha256:…` is also a valid `CUTOUT_IMAGE` value — usable for rollback while that digest remains published (the next step keeps a local copy so it need not). On the systemd path keep the previous release tarball and its `SHA256SUMS` entry instead. Save these identifiers with the configuration that deployed them (see the backup list above).
+   On the systemd path keep the previous release tarball and its `SHA256SUMS` entry instead. Save these identifiers with the configuration that deployed them (see the backup list above).
 
 2. **Keep a rollback artifact on the host.** A registry tag can be moved or deleted and an unreferenced digest collected, so a recorded `CUTOUT_IMAGE` alone is not a rollback guarantee. Before updating, re-tag the serving image locally — `docker tag "${CUTOUT_IMAGE:-cutout-app:local}" cutout-app:rollback` — or archive it with `docker image save`, and keep it with the recorded digest/version/config until the rollback window closes.
 
-3. **Update** as in the sections above (`up -d --build` for a source checkout; `pull` + `up -d --no-build` with the new `CUTOUT_IMAGE` for a release), keeping the same exported/`.env` values throughout. `SITE_URL`, `VITE_MODEL_HOST`, `VITE_SITE_OPERATOR`, `VITE_SITE_CONTACT`, `GITHUB_SHA` and `NITRO_PRESET` are compiled in at build time — changing them means a rebuild, not a restart. `CUTOUT_DOMAIN` and `CUTOUT_IMAGE` (and `HOST`, `PORT` on the systemd path) are runtime values.
+3. **Update** as in the sections above (`up -d --build` for a source checkout; `up -d --no-build --pull never` with `CUTOUT_IMAGE` set to a locally built tag), keeping the same exported/`.env` values throughout. `SITE_URL`, `VITE_MODEL_HOST`, `VITE_SITE_OPERATOR`, `VITE_SITE_CONTACT`, `GITHUB_SHA` and `NITRO_PRESET` are compiled in at build time — changing them means a rebuild, not a restart. `CUTOUT_DOMAIN` and `CUTOUT_IMAGE` (and `HOST`, `PORT` on the systemd path) are runtime values.
 
 4. **Verify before calling it done**, in this order:
 
@@ -235,7 +234,7 @@ Rehearse the full cycle once on a staging deployment (or a throwaway Compose sta
 
 5. **Restart gracefully.** `docker compose up -d` (or `restart app`) replaces the app while Caddy's `lb_try_duration` holds requests — see "Capacity and restarts" for the measured behavior. `docker compose down` keeps `caddy_data`, so certificates persist; only `down -v` or removing the volume drops them. Logs stay inside the 10 MB × 3 rotation described above.
 
-6. **Roll back while Caddy stays up.** With the retained tag: `CUTOUT_IMAGE=cutout-app:rollback docker compose up -d --no-build` — no pull; a local-only name has nothing to fetch. From the registry instead, only while the tag or digest is still published: set `CUTOUT_IMAGE` back to it and repeat `docker compose pull app` and `docker compose up -d --no-build` (see "Deploying a released image and rolling back"). For systemd, restore the retained release link and restart the service as described above. Re-run step 4 — `/version.json` must report the rollback build.
+6. **Roll back while Caddy stays up.** Use the retained tag with `CUTOUT_IMAGE=cutout-app:rollback docker compose up -d --no-build --pull never`. For systemd, restore the retained release link and restart the service as described above. Re-run step 4 — `/version.json` must report the rollback build.
 
 ## Behind nginx, Traefik or Cloudflare
 
@@ -300,7 +299,7 @@ node scripts/linux-ci.mjs --ref <commit> --logs /absolute/path/to/linux-ci-evide
 
 ### Ordinary and real-model lanes
 
-The ordinary lane tolerates exactly one declared exclusion: the ten `P1 real integrity:` cases in `scripts/browser-model-cache.mjs`, which run only with `RUN_REAL_MODELS=1` and a `MODEL_CACHE_PROFILE` — an environment the container never receives unless asked. The runner compares the suite's named skips against those ten cases exactly — a renamed, added, missing, duplicated or unnamed skip fails the step, as does any failed, cancelled or todo test or a truncated/inconsistent summary; every other step tolerates no skips at all. Hosted CI checks every npm test suite, preserves the command exit status and writes the pass, failure and skip counts to the GitHub job summary. Linux WPE target closures make coverage incomplete. [Linux verification receipts](docs/release/LINUX_VERIFICATION.md)
+The ordinary local lane permits one declared exclusion: the ten `P1 real integrity:` cases in `scripts/browser-model-cache.mjs`, which run only with `RUN_REAL_MODELS=1` and a `MODEL_CACHE_PROFILE` — an environment the container never receives unless asked. The runner compares the suite's named skips against those ten cases exactly — a renamed, added, missing, duplicated or unnamed skip fails the step, as does any failed, cancelled or todo test or a truncated/inconsistent summary; every other step tolerates no skips at all. Hosted CI runs the advanced suite with real models enabled. Release CI requires all ten integrity cases to pass. Each suite preserves its command exit status and reports its counts in the GitHub job summary. Linux WPE target closures make coverage incomplete. [Linux verification receipts](docs/release/LINUX_VERIFICATION.md)
 
 The strict lane opts in, and requires the shared lock and a persistent profile:
 
@@ -311,7 +310,7 @@ node scripts/linux-ci.mjs --ref <commit> --logs /absolute/path/to/evidence \
 
 `--real-models` requires `--lock`, passes `RUN_REAL_MODELS=1` and `MODEL_CACHE_PROFILE=/tmp/real-model-profile` into the container for the advanced step, and bind-mounts `<logs>/real-model-profile` so the roughly 90–192 MB of weights persist between runs. Under it no skip is tolerated, and each of the ten cases must appear in the log as passed under its own name — a suite that merely reports zero skips without running them fails. A container created before `--real-models` lacks the profile mount; the runner refuses to use it until recreated (`--cleanup` or `docker rm -f <container>`).
 
-The container's WebGPU is SwiftShader software rendering, so this lane proves the integrity and recovery logic on Linux but is not hardware certification and does not replace the complementary Mac gate (`RUN_REAL_MODELS=1` with `MODEL_CACHE_PROFILE` on hardware WebGPU, under the same shared lock). Record the ten case names from whichever lane executed them; a skip never counts as a pass.
+The Linux cache cases exercise the WASM weights on pinned Chromium. Graphics-specific UI suites use SwiftShader. The complementary Mac cache run uses hardware WebGPU and its own pinned weight variant. Record the ten case names and the actual provider for each run.
 
 `node scripts/linux-ci.mjs --verify-skips <suite-log>` re-checks a saved suite log against the exact declared exclusion set and the suite's own summary — a failed, cancelled, todo-bearing or incomplete log is rejected — and needs no Docker.
 

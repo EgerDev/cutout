@@ -4,7 +4,7 @@ import { useWorkspace, type WorkspaceState } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
 import { defaults, PRESETS, type Preset, type EditSettings } from "@/lib/editor/model";
 import { downloadBlob } from "@/lib/files";
-import { formatLabel } from "@/lib/formats";
+import { formatLabel, type ExportFormat } from "@/lib/formats";
 import { EditorDialog } from "./editor-dialog";
 import { markSaved } from "./use-unsaved-guard";
 
@@ -12,6 +12,7 @@ type QualityInput = {
   result: Blob;
   source: File;
   settings: EditSettings;
+  format: ExportFormat;
   width: number;
   height: number;
 };
@@ -27,6 +28,7 @@ function sameQualityInput(a: QualityInput, b: QualityInput) {
     a.result === b.result &&
     a.source === b.source &&
     a.settings === b.settings &&
+    a.format === b.format &&
     a.width === b.width &&
     a.height === b.height
   );
@@ -38,10 +40,7 @@ function exportSnapshots(
   onlySelected: boolean,
 ) {
   return state.items.flatMap((item) =>
-    item.resultBlob &&
-    item.status === "done" &&
-    (!onlySelected || selected.includes(item.id)) &&
-    !state.excludedIds.includes(item.id)
+    item.resultBlob && item.status === "done" && (!onlySelected || selected.includes(item.id))
       ? [
           {
             id: item.id,
@@ -100,6 +99,7 @@ export function BatchManager({
       return;
     }
     let live = true;
+    let checking: AbortController | undefined;
     let retryErrors = work.retry !== qualityRetry;
     work.retry = qualityRetry;
     const publish = () => {
@@ -122,19 +122,29 @@ export function BatchManager({
       if (!entry) return;
       work.running = true;
       entry.status = "checking";
-      const { result, source, settings, width, height } = entry.input;
+      const { result, source, settings, format, width, height } = entry.input;
+      const controller = new AbortController();
+      checking = controller;
       void import("@/lib/editor/quality-live")
         .then(({ inspectEditedQuality }) =>
-          inspectEditedQuality(result, source, settings, width, height),
+          inspectEditedQuality(
+            result,
+            source,
+            settings.exportFormat === format ? settings : { ...settings, exportFormat: format },
+            width,
+            height,
+            controller.signal,
+          ),
         )
         .then((issues) => {
           entry.warnings = issues.length;
         })
         .catch((error: unknown) => {
-          entry.error = error instanceof Error ? error.message : "The quality check failed.";
+          if (!controller.signal.aborted)
+            entry.error = error instanceof Error ? error.message : "The quality check failed.";
         })
         .finally(() => {
-          entry.status = "done";
+          entry.status = controller.signal.aborted ? "pending" : "done";
           work.running = false;
           publish();
           // Closing/reopening or retrying joins the one in-flight inspection. An
@@ -145,12 +155,14 @@ export function BatchManager({
     const sync = () => {
       const state = useWorkspace.getState();
       const next = new Map<string, QualityEntry>();
+      const format = activeSettings(state).exportFormat;
       for (const item of state.items) {
         if (!item.resultBlob || item.status !== "done") continue;
         const input = {
           result: item.resultBlob,
           source: item.source,
           settings: state.settings[item.id] ?? defaults,
+          format,
           width: item.width,
           height: item.height,
         };
@@ -162,6 +174,9 @@ export function BatchManager({
             : { input, status: "pending" },
         );
       }
+      for (const [id, entry] of work.entries) {
+        if (entry.status === "checking" && next.get(id) !== entry) checking?.abort();
+      }
       retryErrors = false;
       work.entries = next;
       publish();
@@ -172,11 +187,17 @@ export function BatchManager({
       pump();
     };
     const unsubscribe = useWorkspace.subscribe((state, previous) => {
-      if (state.items !== previous.items || state.settings !== previous.settings) sync();
+      if (
+        state.items !== previous.items ||
+        state.settings !== previous.settings ||
+        activeSettings(state).exportFormat !== activeSettings(previous).exportFormat
+      )
+        sync();
     });
     sync();
     return () => {
       live = false;
+      checking?.abort();
       work.wake = null;
       unsubscribe();
     };
@@ -192,19 +213,35 @@ export function BatchManager({
     setMessage("");
     setProgress("Preparing ZIP…");
     const state = useWorkspace.getState();
-    const snapshots = exportSnapshots(state, selected, onlySelected).filter(
-      (item) => !(skipWarned && (warnings[item.id] || qualityErrors[item.id])),
+    const candidates = exportSnapshots(state, selected, onlySelected).filter(
+      (item) => !state.excludedIds.includes(item.id),
     );
+    const omitted = new Set(
+      candidates.filter((item) => skipWarned && (warnings[item.id] || qualityErrors[item.id])),
+    );
+    const snapshots = candidates.filter((item) => !omitted.has(item));
     try {
       const { createArchive } = await import("@/lib/editor/archive");
-      const blob = await createArchive(snapshots, format, controller.signal, (done, total) =>
-        setProgress(`Exporting ${done} of ${total}…`),
+      const blob = await createArchive(
+        snapshots,
+        format,
+        controller.signal,
+        (done, total) => setProgress(`Exporting ${done} of ${total}…`),
+        skipWarned ? (index) => omitted.add(snapshots[index]!) : undefined,
       );
       controller.signal.throwIfAborted();
-      if (!downloadBlob(blob, "cutout-images.zip"))
+      const included = snapshots.filter((item) => !omitted.has(item));
+      if (included.length && !downloadBlob(blob, "cutout-images.zip"))
         throw new Error("Download could not start. Please try again.");
-      for (const s of snapshots) markSaved(s.result, s.settings);
-      setMessage(`Downloaded ${snapshots.length} images as ${formatLabel(format)}.`);
+      for (const item of included) markSaved(item.result, item.settings);
+      const summary = included.length
+        ? `Downloaded ${included.length} images as ${formatLabel(format)}.`
+        : "No images qualified for the ZIP.";
+      setMessage(
+        omitted.size
+          ? `${summary} Skipped: ${Array.from(omitted, (item) => item.name).join(", ")}.`
+          : summary,
+      );
     } catch (error) {
       setMessage(
         controller.signal.aborted
@@ -247,7 +284,6 @@ export function BatchManager({
               "sprites.zip",
             );
       if (!ok) throw new Error("Download could not start. Please try again.");
-      for (const s of snapshots) markSaved(s.result, s.settings);
       setMessage(
         kind === "contact"
           ? `Contact sheet: ${snapshots.length} images, ${rendered.width} × ${rendered.height} px.`
@@ -266,8 +302,14 @@ export function BatchManager({
       setProgress(null);
     }
   };
-  const ready = items.filter((i) => i.status === "done").length,
-    selectedReady = items.filter((i) => i.status === "done" && selected.includes(i.id)).length;
+  const readyItems = items.filter((item) => item.status === "done" && item.resultBlob);
+  const ready = readyItems.length,
+    selectedReady = readyItems.some((item) => selected.includes(item.id));
+  const zipItems = readyItems.filter(
+    (item) =>
+      !excluded.includes(item.id) && !(skipWarned && (warnings[item.id] || qualityErrors[item.id])),
+  );
+  const zipBusy = Boolean(progress) || (skipWarned && qualityBusy);
   return (
     <EditorDialog
       open={open}
@@ -445,14 +487,14 @@ export function BatchManager({
       <div className="editor-actions">
         <Button
           variant="primary"
-          disabled={!ready || Boolean(progress) || (skipWarned && qualityBusy)}
+          disabled={!zipItems.length || zipBusy}
           onClick={() => void download(false)}
         >
           Download all ZIP
         </Button>
         <Button
           variant="secondary"
-          disabled={!selectedReady || Boolean(progress) || (skipWarned && qualityBusy)}
+          disabled={!zipItems.some((i) => selected.includes(i.id)) || zipBusy}
           onClick={() => void download(true)}
         >
           Selected ZIP

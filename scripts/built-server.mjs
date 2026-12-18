@@ -207,6 +207,37 @@ test("every route is a prerendered page with its own script-hash policy", { skip
 });
 
 test(
+  "a rollback serves the current HTML when the visitor has a newer timestamp",
+  { skip },
+  async () => {
+    const response = await get("/guide", {
+      headers: {
+        "if-none-match": '"different-build"',
+        "if-modified-since": "Mon, 01 Jan 2040 00:00:00 GMT",
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /<html/);
+    const etag = response.headers.get("etag");
+    assert.ok(etag);
+    assert.equal((await get("/guide", { headers: { "if-none-match": etag } })).status, 304);
+  },
+);
+
+test(
+  "a missing deployed asset receives security headers on the server error",
+  { skip },
+  async () => {
+    // Only the disposable standalone copy is changed.
+    await rm(join(directory, ".output/public/og.jpg"));
+    const response = await get("/og.jpg", { headers: { "accept-encoding": "identity" } });
+    assert.equal(response.status, 500);
+    assertSecurityHeaders(response, "missing static asset");
+    assert.equal(response.headers.get("content-security-policy"), STRICT);
+  },
+);
+
+test(
   "assets are immutable, compressed, and workers get a policy that lets them run",
   { skip },
   async () => {

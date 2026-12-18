@@ -80,7 +80,6 @@ export interface RemovalFailureStore {
   readonly length: number;
   key(index: number): string | null;
   getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
 
@@ -160,6 +159,7 @@ export function classifyRemovalFailure(error: unknown): RemovalFailureKind {
 
 // Process-local state. Neither value is ever persisted.
 let confirmedGpuFailure = false;
+export let removalFailureGeneration = 0;
 let loadMemo: "network" | "init" | undefined;
 
 const NETWORK_KINDS: readonly RemovalFailureKind[] = ["network", "model-fetch", "cache"];
@@ -187,30 +187,9 @@ export function webgpuLoadMemo(): "network" | "init" | undefined {
   return loadMemo;
 }
 
-/**
- * Records a genuine GPU failure. The process flag is set first so a denied or broken store
- * cannot lose it; the return value reports only whether the record was persisted.
- * A "gpu-mask" failure is judged from one image's content, so it holds for this page only
- * (E10-S-01): persisted, a flat image downgraded every later visit to WASM. Records an earlier
- * version wrote are still read and cleared as before.
- */
-export function rememberGpuFailure(
-  kind: RemovalFailureKind,
-  storage: RemovalFailureStore | null | undefined = availableStorage(),
-): boolean {
-  if (kind !== "gpu-device" && kind !== "gpu-mask") return false;
+/** A failure judged on one image holds for this page (E10-S-01). */
+export function rememberGpuFailure(): void {
   confirmedGpuFailure = true;
-  if (kind === "gpu-mask") return false;
-  try {
-    if (!storage) return false;
-    storage.setItem(
-      REMOVAL_FAILURE_KEY,
-      JSON.stringify({ version: 1, fingerprint: REMOVAL_RUNTIME_FINGERPRINT, kind }),
-    );
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function readGpuFailure(
@@ -245,6 +224,7 @@ export function clearRemovalFailureRecords(
 ): void {
   confirmedGpuFailure = false;
   loadMemo = undefined;
+  removalFailureGeneration += 1;
   try {
     const keys: string[] = [];
     for (let index = 0; index < (storage?.length ?? 0); index += 1) {

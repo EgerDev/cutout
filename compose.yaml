@@ -8,15 +8,13 @@ x-logging: &logging
 
 services:
   app:
-    # A released image (CUTOUT_IMAGE=ghcr.io/egerdev/cutout:0.1.0 docker compose up -d)
-    # or, by default, one built here (docker compose up -d --build). Roll back by
-    # setting CUTOUT_IMAGE to the previous tag and running `up -d` again.
+    # Build from the checkout with `docker compose up -d --build`. To roll back
+    # to a retained local tag, set CUTOUT_IMAGE and run `docker compose up -d --no-build --pull never`.
     image: ${CUTOUT_IMAGE:-cutout-app:local}
     build:
       context: .
       args:
-        # Canonical/og URLs and the sitemap point here (a local build only; a
-        # released image carries the SITE_URL it was built with).
+        # Canonical/og URLs and the sitemap use the SITE_URL set at build time.
         SITE_URL: ${SITE_URL:-https://${CUTOUT_DOMAIN:-localhost}}
         # Optional model mirror, e.g. https://cutout.example.com/models/ (see deploy/Caddyfile).
         VITE_MODEL_HOST: ${VITE_MODEL_HOST:-}

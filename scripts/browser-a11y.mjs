@@ -394,8 +394,21 @@ test(
     await page.keyboard.press("Enter");
     await focused(() => document.activeElement?.classList.contains("download-main"));
 
-    // Dismiss leaves nothing to act on: focus stays in the workspace, on its heading.
+    // A retryable failure keeps a keyboard-accessible Retry after the notice is dismissed.
     await failed(page);
+    await page.getByRole("alert").getByRole("button", { name: "Dismiss", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await focused(() => document.activeElement?.classList.contains("status-capsule-action"));
+    await armed("Retry").waitFor();
+    await page.keyboard.press("Enter");
+    await focused(() => document.activeElement?.classList.contains("download-main"));
+
+    // With no eligible action, the workspace heading still receives focus.
+    await queue(
+      page,
+      { status: "error", error: MESSAGE, retryable: false, resultBlob: null, resultUrl: null },
+      { phase: "error", errorMessage: MESSAGE },
+    );
     await page.getByRole("alert").getByRole("button", { name: "Dismiss", exact: true }).focus();
     await page.keyboard.press("Enter");
     await focused(() => document.activeElement?.id === "workspace-heading");

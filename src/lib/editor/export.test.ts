@@ -29,6 +29,22 @@ test("encodeExport PNG passthrough returns the same blob sized from IHDR", async
   assert.equal(encoded.metTarget, true);
 });
 
+test("an unedited PNG exactly at the byte target is exported without a canvas", async () => {
+  const result = new Blob([pngHeader, new Uint8Array(1000 - pngHeader.length)], {
+    type: "image/png",
+  });
+  const input = {
+    result,
+    source: new File([result], "subject.png"),
+    settings: { ...defaults, targetKB: 1 },
+  };
+  const encoded = await encodeExport(input);
+  assert.equal(encoded.blob, result);
+  assert.equal(encoded.metTarget, true);
+  assert.deepEqual([encoded.width, encoded.height], [320, 200]);
+  await assert.rejects(encodeExport(input, AbortSignal.abort()), { name: "AbortError" });
+});
+
 test("editedMatte skips a full-res bounds scan when tight is false", async () => {
   const result = new Blob([pngHeader], { type: "image/png" });
   const matte = await editedMatte(
@@ -96,6 +112,7 @@ test("the final allowed downscale still searches quality, with bounded work and 
   };
   const result = await encode(input);
   assert.equal(result.metTarget, true);
+  assert.equal(result.reduced, true);
   assert.equal(result.width, 328, "exactly seven resizes");
   assert.ok(result.quality! > 0.15 && result.quality! <= 0.4);
   assert.equal(result.blob.size, 900);
@@ -110,6 +127,19 @@ test("the final allowed downscale still searches quality, with bounded work and 
   abortOnFinal = true;
   await assert.rejects(encode(input, abort.signal), { name: "AbortError" });
   assert.equal(calls.length, 16, "abort after final low-quality encode stops the bisection");
+
+  const png = new Blob([pngHeader, new Uint8Array(1001 - pngHeader.length)], { type: "image/png" });
+  const pngInput = { result: png, source: new File([png], "subject.png") };
+  calls.length = 0;
+  const edited = await encode({
+    ...pngInput,
+    settings: { ...defaults, targetKB: 2, shadow: true },
+  });
+  assert.notEqual(edited.blob, png, "an edit must render even when the input fits");
+  assert.equal(calls.length, 1);
+  const oversized = await encode({ ...pngInput, settings: { ...defaults, targetKB: 1 } });
+  assert.notEqual(oversized.blob, png, "one byte over the target must run the encoder");
+  assert.equal(oversized.metTarget, oversized.blob.size <= 1000);
 });
 
 test("unedited distinguishes visual edits from export encoding choices", () => {

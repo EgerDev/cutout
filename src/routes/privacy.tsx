@@ -23,7 +23,7 @@ function Privacy() {
   return (
     <DocPage
       title="Privacy"
-      subtitle="What happens to your images, which servers see what when you use Cutout, and what stays in your browser. Effective 27 November 2026."
+      subtitle="What happens to your images, which servers see what when you use Cutout, and what stays in your browser. Effective 2 December 2026."
     >
       <DocSection title="Your images">
         <p>
@@ -70,7 +70,7 @@ function Privacy() {
           <code>?src=</code>. Cutout shows you that website&apos;s name and asks before loading
           anything from it. If you agree, your browser fetches the image directly from that website,
           which then receives your IP address, your browser&apos;s user agent and the address of
-          this site. No cookies are sent with that request.
+          this site. Cutout stops at redirects and sends no cookies with the image request.
         </p>
         <p>
           <strong>Google Maps.</strong> If a photo contains GPS coordinates, the Info panel shows
@@ -90,12 +90,14 @@ function Privacy() {
             <strong>Saved workspace</strong>, only if you choose to save it (the{" "}
             <em>Save workspace</em> button in the header). Once you turn on{" "}
             <em>Enable local autosave</em> in that dialog, the saved copy is updated shortly after
-            every change, including images you open later, until you pause autosave, delete the
-            saved workspace or close the tab. It holds your original files exactly as you opened
-            them, including any metadata inside them such as GPS location, camera details and dates,
-            plus file names, results, background images and settings, up to 250 MB. It is stored in
-            an IndexedDB database named <code>cutout-workspace</code>, which is not created until
-            you save, and a <code>cutout.saved</code> marker in local storage.
+            every change. Autosave pauses when you reset the workspace or another tab replaces the
+            saved copy. You can also pause it, delete the saved copy or close the tab. The saved
+            copy holds your original files exactly as you opened them, including any metadata inside
+            them such as GPS location, camera details and dates, plus file names, results,
+            background images and settings, up to 250 MB. It is stored in an IndexedDB database
+            named <code>cutout-workspace</code>, which is not created until you save. A{" "}
+            <code>cutout.saved</code> marker in local storage identifies the current revision so two
+            tabs can detect a conflicting save.
           </li>
           <li>
             <strong>Downloaded models</strong>, in the browser&apos;s cache (
@@ -107,12 +109,16 @@ function Privacy() {
             wrote it; this version removes it when you clear local workspace data.
           </li>
           <li>
-            <strong>A WebGPU note</strong> (<code>cutout:removal-webgpu-failure:v1</code> in local
-            storage): if WebGPU fails on this device, Cutout saves the kind of failure and the
-            version of its removal runtime and models (no personal data), so the next visit skips
-            WebGPU and uses WebAssembly instead. Older versions stored your browser&apos;s user
-            agent under <code>bg0:webgpu-failure:…</code>; Cutout no longer uses those notes and
-            removes them when you clear local workspace data.
+            <strong>Earlier WebGPU settings.</strong> Cutout remembers a new graphics failure for
+            the current page. It can also read a fallback decision saved by an earlier version under{" "}
+            <code>cutout:removal-webgpu-failure:v1</code>. Clearing local workspace data removes
+            that decision and older <code>bg0:webgpu-failure:…</code> entries, which could include
+            your browser&apos;s user agent.
+          </li>
+          <li>
+            <strong>Your theme</strong> (<code>cutout:theme</code> in local storage), only if you
+            switch to Paper, the light theme. Switching back to Graphite removes it. Clearing local
+            workspace data leaves it, since it is a preference rather than workspace data.
           </li>
         </ul>
       </DocSection>

@@ -232,10 +232,12 @@ async function paintStrokes(result: Blob, source: File, strokes: readonly Stroke
   }
 }
 export type Matte = Readonly<{
+  /** Matte pixels per source pixel. Full-size exports use 1. */
+  ratio: number;
   empty: boolean;
   /** Set when the matte exists as a file already (nothing edited, or exported before). */
   blob: Blob | null;
-  /** Decoded matte, shared by every render of these settings; never close it. */
+  /** The caller closes full-size bitmaps. Capped previews share the cached bitmap. */
   bitmap: ImageBitmap | null;
   encode: () => Promise<Blob>;
   bounds: Rect;
@@ -370,7 +372,7 @@ export function editedMatte(
       Math.round(settings.feather * ratio),
       Math.round(settings.choke * ratio),
     );
-    const shared = { blob: edge.blob, bitmap: edge.bitmap, encode: edge.encode };
+    const shared = { blob: edge.blob, bitmap: edge.bitmap, encode: edge.encode, ratio };
     if (!wantTight) {
       const size = edge.bitmap
         ? { width: edge.width, height: edge.height }
@@ -397,10 +399,12 @@ export function editedMatte(
     // No edge ops ran, so the bounds scan still needs its own decode; renders
     // then share that bitmap instead of decoding the PNG again.
     const bitmap = await createImageBitmap(edge.blob ?? (await edge.encode()));
-    const { canvas, context } = canvas2d(bitmap.width, bitmap.height);
+    let canvas: HTMLCanvasElement | undefined;
     try {
-      context.drawImage(bitmap, 0, 0);
-      const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const surface = canvas2d(bitmap.width, bitmap.height);
+      canvas = surface.canvas;
+      surface.context.drawImage(bitmap, 0, 0);
+      const data = surface.context.getImageData(0, 0, canvas.width, canvas.height).data;
       return {
         ...shared,
         bitmap,
@@ -408,12 +412,23 @@ export function editedMatte(
         width: canvas.width,
         height: canvas.height,
       };
+    } catch (error) {
+      bitmap.close();
+      throw error;
     } finally {
-      canvas.width = 0;
-      canvas.height = 0;
+      if (canvas) canvas.width = canvas.height = 0;
     }
   })();
-  mattes.set(result, { source, settings, tight: wantTight, maxSide, pending });
+  const entry = { source, settings, tight: wantTight, maxSide, pending };
+  if (!maxSide) {
+    return pending.then((matte) => {
+      // Full-size bitmaps belong to the export; only blob-only results can be reused.
+      if (!matte.bitmap && !cached?.maxSide && mattes.get(result) === cached)
+        mattes.set(result, entry);
+      return matte;
+    });
+  }
+  mattes.set(result, entry);
   pending.catch(() => {
     if (mattes.get(result)?.pending === pending) mattes.delete(result);
   });

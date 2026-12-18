@@ -28,6 +28,7 @@ beforeEach(async (t) => {
       import { refineCropsAuto as actual } from '${moduleBase}/src/lib/removal-client.ts?actual=1';
       export function refineCropsAuto(...args) {
         if (window.failRecut) throw new Error("Could not load birefnet on wasm: Failed to fetch");
+        if (window.unchangedRecut) return { blob: args[1], refinements: 0 };
         return actual(...args);
       }
     `,
@@ -164,6 +165,13 @@ test("a soft brush fades out to its rim and the size reads in image pixels", asy
   await page.getByText("0 strokes · Erase", { exact: true }).waitFor();
   await page.getByLabel("Brush size").fill("1000");
   await page.getByText("29 px", { exact: true }).waitFor();
+  const size = page.getByLabel("Brush size");
+  await size.dispatchEvent("keydown", { key: "[", altKey: true });
+  assert.ok(Number(await size.inputValue()) < 1000, "Option can produce [");
+  const smaller = Number(await size.inputValue());
+  await size.dispatchEvent("keydown", { key: "]", altKey: true, ctrlKey: true });
+  assert.ok(Number(await size.inputValue()) > smaller, "AltGr can produce ]");
+  await size.fill("1000");
   await page.getByLabel("Edge softness").fill("100");
   await page.getByText("Soft 100%", { exact: true }).waitFor();
   // Shortcuts still work with a slider focused (it used to swallow them as a text field).
@@ -260,6 +268,68 @@ test("ZIP uses selected format, unique safe names and excludes removed images", 
     await page.evaluate(() => window.__cutoutTest.useWorkspace.getState().items.length),
     1,
   );
+});
+
+test("a filtered ZIP skips an unmet size target and ZIP exclusions leave sheets intact", async () => {
+  await page.evaluate(async () => {
+    const store = window.__cutoutTest.useWorkspace;
+    const files = [];
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 32;
+    const ctx = canvas.getContext("2d");
+    const pixels = ctx.createImageData(512, 32);
+    let seed = 3021;
+    for (let y = 8; y < 24; y++) {
+      for (let x = 12; x < 500; x++) {
+        const i = (512 * y + x) * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+          pixels.data[i + channel] = seed >>> 24;
+        }
+        pixels.data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+    for (const name of ["banner", "plain"]) {
+      if (name === "plain") ctx.fillRect(12, 8, 488, 16);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve));
+      files.push(new File([blob], name + ".png", { type: "image/png" }));
+    }
+    await store.getState().receiveFiles(files);
+  });
+  await page.waitForFunction(() => {
+    const { items } = window.__cutoutTest.useWorkspace.getState();
+    return items.length === 2 && items.every((item) => item.status === "done");
+  });
+  await page.evaluate(() => {
+    const s = window.__cutoutTest.useWorkspace.getState();
+    s.selectItem(s.items.find((item) => item.name === "banner.png").id);
+    s.changeEdit({ targetKB: 10 });
+  });
+  await page.getByRole("button", { name: "Adjust", exact: true }).click();
+  await page
+    .getByText("The file-size target could not be met. Raise it before downloading.")
+    .waitFor();
+  await page.getByRole("button", { name: "Close adjust" }).click();
+  await page.getByRole("button", { name: "Batch (2)", exact: true }).click();
+  await page.getByLabel("Skip images with quality warnings in ZIP").check();
+  await page.getByRole("button", { name: /banner.png.*warning/ }).waitFor();
+  const zipped = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download all ZIP" }).click();
+  const entries = unzipSync(await readFile(await (await zipped).path()));
+  assert.deepEqual(Object.keys(entries), ["plain-cutout.png"]);
+  await page.getByText(/Skipped: banner.png/).waitFor();
+  await page.getByRole("button", { name: "Skip ZIP for plain.png" }).click();
+  assert.equal(await page.getByRole("button", { name: "Download all ZIP" }).isDisabled(), true);
+  const sheet = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Contact sheet", exact: true }).click();
+  assert.equal((await sheet).suggestedFilename(), "contact-sheet.png");
+  await page.getByText(/Contact sheet: 2 images/).waitFor();
+  await page.getByRole("button", { name: "Skip ZIP for plain.png" }).click();
+  await page.evaluate(() => window.__cutoutTest.useWorkspace.getState().setExportFormat("jpeg"));
+  await page.getByRole("button", { name: /plain.png.*warning/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Download all ZIP" }).isDisabled(), true);
 });
 
 test("presets, shadows and file-size targeting share exact export geometry", async () => {
@@ -524,6 +594,31 @@ test("removing a working image advances the queue and repeated retry remains ser
   assert.equal(max, 1);
 });
 
+test("original-size PNG exports reuse the recolored matte with its transparency", async () => {
+  const result = await page.evaluate(async () => {
+    const { editedMatte } = await import(`${window.editorModuleBase}/src/lib/editor/canvas.ts`);
+    const { encodeExport } = await import(`${window.editorModuleBase}/src/lib/editor/export.ts`);
+    const { defaults } = await import(`${window.editorModuleBase}/src/lib/editor/model.ts`);
+    const c = document.createElement("canvas");
+    c.width = 2;
+    c.height = 1;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "rgba(255,0,0,0.5)";
+    ctx.fillRect(0, 0, 1, 1);
+    const blob = await new Promise((resolve) => c.toBlob(resolve));
+    const source = new File([blob], "ink.png", { type: blob.type });
+    const settings = { ...defaults, recolors: [{ from: "#ff0000", to: "#0000ff" }] };
+    const exported = await encodeExport({ source, result: blob, settings });
+    const matte = await editedMatte(blob, source, settings, { tight: false });
+    const bitmap = await createImageBitmap(exported.blob);
+    ctx.clearRect(0, 0, 2, 1);
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return { reused: exported.blob === matte.blob, pixels: [...ctx.getImageData(0, 0, 2, 1).data] };
+  });
+  assert.deepEqual(result, { reused: true, pixels: [0, 0, 255, 128, 0, 0, 0, 0] });
+});
+
 test("non-square background images use centered cover in preview and export", async () => {
   const pixels = await page.evaluate(async () => {
     const { renderCanvas } = await import(`${window.editorModuleBase}/src/lib/editor/render.ts`);
@@ -716,8 +811,21 @@ test("choose subject picks pieces in a draft with its own undo, then applies or 
   await page.mouse.click(...(await at(...right)));
   await page.getByText("1 of 2 pieces kept · 1 removed", { exact: true }).waitFor();
   await page.mouse.move(...(await at(0.5, 0.05)));
-  assert.ok((await alpha(...right)) < 100, "removed piece is faded, not gone");
-  assert.ok((await alpha(...right)) > 0);
+  // A removed piece stays visible and clickable, hatched in light and dark stripes.
+  const run = await surface.evaluate((c) => {
+    const y = Math.floor(c.height * 0.5);
+    const data = c.getContext("2d").getImageData(Math.floor(c.width * 0.65), y, 24, 1).data;
+    return Array.from({ length: 24 }, (_, i) => [data[i * 4], data[i * 4 + 3]]);
+  });
+  assert.ok((await alpha(...right)) > 0, "removed piece is hatched, not gone");
+  assert.ok(
+    run.every(([, a]) => a > 0),
+    "the hatching covers the whole piece",
+  );
+  assert.ok(
+    run.some(([r]) => r > 200) && run.some(([r]) => r < 60),
+    "removed piece shows light and dark hatching",
+  );
   assert.equal((await edits()).hints.length, 0, "nothing reaches the workspace before Apply");
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await page.getByText("2 of 2 pieces kept", { exact: true }).waitFor();
@@ -754,7 +862,11 @@ test("choose subject guide opens, and Escape closes the guide without closing th
   await heading.waitFor();
   await page.getByRole("button", { name: "Close guide" }).click();
   await heading.waitFor({ state: "hidden" });
-  assert.equal(await page.getByRole("heading", { name: "Choose subject" }).isVisible(), true);
+  const editor = page.getByRole("dialog", { name: "Choose subject", exact: true });
+  await editor.waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === "Guide");
+  await page.keyboard.press("Escape");
+  await editor.waitFor({ state: "hidden" });
 });
 
 test("a file dropped under an open editor is swallowed, and its edits land on the image it opened on", async () => {
@@ -1179,6 +1291,25 @@ test("E05-G-03: subject re-cut shows classified copy instead of loader text", as
     await page.getByRole("dialog").innerText(),
     /Could not load birefnet|Failed to fetch/,
   );
+});
+
+test("a re-cut that changes no pixels leaves the subject editor without an undo step", async () => {
+  await upload();
+  await page.evaluate(() => {
+    window.unchangedRecut = true;
+  });
+  await page.getByRole("button", { name: "Subject", exact: true }).click();
+  await page.getByText(/The cutout is one piece/).waitFor();
+  await page.getByRole("button", { name: "Fix area", exact: true }).click();
+  const box = await page.getByLabel("Choose subject canvas", { exact: true }).boundingBox();
+  assert.ok(box);
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.8, { steps: 5 });
+  await page.mouse.up();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Nothing changed in that area.", { exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Undo", exact: true }).isDisabled(), true);
 });
 
 test("E09-S-02: reduced motion keeps the ready stage visible without animation", async () => {

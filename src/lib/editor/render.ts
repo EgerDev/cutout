@@ -1,7 +1,7 @@
 import { backgroundBitmap, canvas2d, editedMatte, matteBitmap, sourceBitmap } from "./canvas.ts";
 import { inspectFill, type InspectMode } from "./inspect.ts";
 import { applyColorMatch, meanOpaque, suggestMatch } from "./match-color.ts";
-import { placement, trimCanvas, type EditSettings } from "./model.ts";
+import { placement, trimCanvas, type EditSettings, type Rect } from "./model.ts";
 import { paintShadow } from "./shadow.ts";
 import { gradientCss, previewBackground } from "../formats.ts";
 
@@ -48,24 +48,30 @@ export async function renderCanvas(
     maxSide: options.matteMaxSide,
     signal: options.signal,
   });
-  options.signal?.throwIfAborted();
-  const trimmed = s.preset === "trim" ? trimCanvas(matte.bounds, s) : null;
-  const ow = trimmed?.width ?? s.exportWidth ?? matte.width,
-    oh = trimmed?.height ?? s.exportHeight ?? matte.height;
-  const ratio = Math.min(1, (options.maxSide ?? Math.max(ow, oh)) / Math.max(ow, oh));
-  const { canvas, context: ctx } = canvas2d(ow * ratio, oh * ratio);
-  const w = canvas.width,
-    h = canvas.height;
-  const bounds =
-    s.preset === "original"
-      ? { x: 0, y: 0, width: matte.width, height: matte.height }
-      : matte.bounds;
-  const dest = placement(bounds, w, h, s);
+  let canvas: HTMLCanvasElement | undefined;
   let bitmap: ImageBitmap | undefined;
   let ownsBitmap = true;
   let matched: HTMLCanvasElement | undefined;
   try {
-    await paintPlate(ctx, w, h, s, source, mode, options.signal);
+    // A capped preview or sheet matte is smaller than the source; geometry is in source pixels.
+    const scale = 1 / matte.ratio;
+    options.signal?.throwIfAborted();
+    const out = outputSize(matte, s, scale);
+    const ratio = Math.min(
+      1,
+      (options.maxSide ?? Math.max(out.width, out.height)) / Math.max(out.width, out.height),
+    );
+    const surface = canvas2d(out.width * ratio, out.height * ratio);
+    canvas = surface.canvas;
+    const ctx = surface.context;
+    const w = canvas.width,
+      h = canvas.height;
+    const bounds =
+      s.preset === "original"
+        ? { x: 0, y: 0, width: matte.width, height: matte.height }
+        : matte.bounds;
+    const dest = placement(scaleBox(bounds, scale), w, h, s);
+    await paintPlate(ctx, w, h, s, source, mode, out.width, options.signal);
     options.signal?.throwIfAborted();
     const shared = await matteBitmap(matte);
     bitmap = shared.bitmap;
@@ -100,15 +106,62 @@ export async function renderCanvas(
     options.signal?.throwIfAborted();
     return canvas;
   } catch (error) {
-    canvas.width = 0;
-    canvas.height = 0;
+    if (canvas) canvas.width = canvas.height = 0;
     throw error;
   } finally {
     if (ownsBitmap) bitmap?.close();
+    if (!options.matteMaxSide) matte.bitmap?.close();
     if (matched) {
       matched.width = 0;
       matched.height = 0;
     }
+  }
+}
+
+function scaleBox(box: Rect, scale: number): Rect {
+  if (scale === 1) return box;
+  return {
+    x: box.x * scale,
+    y: box.y * scale,
+    width: box.width * scale,
+    height: box.height * scale,
+  };
+}
+
+/**
+ * Full-resolution output size. `scale` maps matte pixels to source pixels. Trim crops to
+ * the subject plus padding; explicit export dimensions win over that crop and the
+ * renderer contains the crop in them.
+ */
+export function outputSize(
+  matte: Readonly<{ bounds: Rect; width: number; height: number }>,
+  s: EditSettings,
+  scale = 1,
+) {
+  const natural =
+    s.preset === "trim"
+      ? trimCanvas(scaleBox(matte.bounds, scale), s)
+      : { width: matte.width * scale, height: matte.height * scale };
+  return {
+    width: s.exportWidth ?? Math.max(1, Math.round(natural.width)),
+    height: s.exportHeight ?? Math.max(1, Math.round(natural.height)),
+  };
+}
+
+/**
+ * The edited subject's bounds at full resolution, as the export sees them; the size controls
+ * derive the trim preset's exact output from it. It runs the export's matte pipeline, so
+ * callers debounce it and key it on the matte edits only.
+ */
+export async function subjectBounds(input: RenderInput, signal?: AbortSignal): Promise<Rect> {
+  const matte = await editedMatte(input.result, input.source, input.settings, {
+    tight: true,
+    signal,
+  });
+  try {
+    return matte.bounds;
+  } finally {
+    matte.bitmap?.close();
   }
 }
 
@@ -164,8 +217,11 @@ async function paintPlate(
   s: EditSettings,
   source: File,
   mode: RenderMode,
+  outputWidth: number,
   signal?: AbortSignal,
 ) {
+  // Both mask views read the subject's own alpha, so they start from a transparent plate.
+  if (mode === "mask" || mode === "edge") return;
   const fill = inspectFill(mode);
   if (mode === "checker") {
     paintChecker(ctx, w, h);
@@ -192,7 +248,7 @@ async function paintPlate(
     ctx.fillRect(0, 0, w, h);
     return;
   }
-  await paintBackground(ctx, w, h, s, source, signal);
+  await paintBackground(ctx, w, h, s, source, outputWidth, signal);
 }
 
 function paintChecker(ctx: CanvasRenderingContext2D, w: number, h: number) {
@@ -204,14 +260,17 @@ function paintChecker(ctx: CanvasRenderingContext2D, w: number, h: number) {
     }
 }
 
+/**
+ * White subject that keeps its alpha. Every stage path (WebGPU, WebGL, 2D and the CSS
+ * mask-image fallback) turns that alpha into the grey ramp, so the layer must stay
+ * transparent where the subject is.
+ */
 function paintMask(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  ctx.save();
   ctx.globalCompositeOperation = "source-in";
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, w, h);
-  ctx.globalCompositeOperation = "destination-over";
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, w, h);
-  ctx.globalCompositeOperation = "source-over";
+  ctx.restore();
 }
 
 function paintOverlay(ctx: CanvasRenderingContext2D, w: number, h: number) {
@@ -222,6 +281,7 @@ function paintOverlay(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.restore();
 }
 
+/** Opaque view of the transparent subject layer: partly transparent pixels white, the rest black. */
 function paintEdgeBand(ctx: CanvasRenderingContext2D, w: number, h: number) {
   const image = ctx.getImageData(0, 0, w, h);
   const data = image.data;
@@ -251,7 +311,11 @@ function maybeMatchSubject(
   mode: RenderMode,
 ) {
   if (!s.matchBackground || s.matchStrength <= 0) return null;
-  if (s.background.type === "transparent") return null;
+  if (
+    s.background.type === "transparent" ||
+    (s.background.type === "image" && s.background.url === null)
+  )
+    return null;
   if (mode !== "composite") return null;
   // Average the whole plate, scaled down, rather than its top-left corner: a photo
   // background with sky above and ground below would otherwise match to the sky.
@@ -275,6 +339,7 @@ async function paintBackground(
   h: number,
   s: EditSettings,
   source: File,
+  outputWidth: number,
   signal?: AbortSignal,
 ) {
   const bg = previewBackground(s.background, s.exportFormat);
@@ -307,19 +372,88 @@ async function paintBackground(
       y = (h - bitmap.height * scale) / 2,
       bw = bitmap.width * scale,
       bh = bitmap.height * scale;
-    const radius = (s.blurAmount * w) / Math.max(1, s.exportWidth ?? w);
+    // Blur amount is in pixels of the full-size output; smaller renders scale it down so
+    // the preview, sheets and download look the same at the same displayed size.
+    const radius = (s.blurAmount * w) / Math.max(1, outputWidth);
     if (
       bg.type === "blur" &&
       s.blurDepth &&
       (await paintDepthBlur(ctx, w, h, source, bitmap, radius, x, y, bw, bh, signal))
     )
       return;
-    ctx.save();
-    if (bg.type === "blur") ctx.filter = `blur(${radius}px)`;
-    ctx.drawImage(bitmap, x, y, bw, bh);
-    ctx.restore();
+    if (bg.type === "blur") drawBlurred(ctx, bitmap, radius, x, y, bw, bh);
+    else ctx.drawImage(bitmap, x, y, bw, bh);
   } finally {
     release();
+  }
+}
+
+function drawBlurred(
+  ctx: CanvasRenderingContext2D,
+  bitmap: ImageBitmap,
+  radius: number,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+) {
+  if (radius <= 0) {
+    ctx.drawImage(bitmap, x, y, width, height);
+    return;
+  }
+  ctx.save();
+  try {
+    if (Reflect.has(ctx, "filter")) {
+      ctx.filter = `blur(${radius}px)`;
+      ctx.drawImage(bitmap, x, y, width, height);
+      return;
+    }
+    // WebKit can sample just the centre texel on a large reduction, even at "high" quality.
+    // Halve the visible region in steps so each bilinear sample combines neighbouring pixels.
+    const step = Math.max(1, radius * 2);
+    const targetW = Math.max(1, Math.round(ctx.canvas.width / step));
+    const targetH = Math.max(1, Math.round(ctx.canvas.height / step));
+    let sx = (-x * bitmap.width) / width,
+      sy = (-y * bitmap.height) / height;
+    let sw = (ctx.canvas.width * bitmap.width) / width,
+      sh = (ctx.canvas.height * bitmap.height) / height;
+    let layer: HTMLCanvasElement | undefined;
+    try {
+      do {
+        const next = canvas2d(
+          Math.max(targetW, Math.ceil(sw / 2)),
+          Math.max(targetH, Math.ceil(sh / 2)),
+        );
+        const previous = layer;
+        layer = next.canvas;
+        try {
+          next.context.imageSmoothingQuality = "low";
+          next.context.drawImage(
+            previous ?? bitmap,
+            sx,
+            sy,
+            sw,
+            sh,
+            0,
+            0,
+            layer.width,
+            layer.height,
+          );
+        } finally {
+          if (previous) previous.width = previous.height = 0;
+        }
+        sx = sy = 0;
+        sw = layer.width;
+        sh = layer.height;
+      } while (sw > targetW || sh > targetH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "low";
+      ctx.drawImage(layer, 0, 0, ctx.canvas.width, ctx.canvas.height);
+    } finally {
+      if (layer) layer.width = layer.height = 0;
+    }
+  } finally {
+    ctx.restore();
   }
 }
 
@@ -354,12 +488,12 @@ async function paintDepthBlur(
   signal?.throwIfAborted();
   const layer = (blur: number) => {
     const { canvas, context } = canvas2d(w, h);
-    context.filter = `blur(${Math.max(0.3, blur)}px)`;
-    context.drawImage(bitmap, x, y, bw, bh);
-    const data = context.getImageData(0, 0, w, h).data;
-    canvas.width = 0;
-    canvas.height = 0;
-    return data;
+    try {
+      drawBlurred(context, bitmap, Math.max(0.3, blur), x, y, bw, bh);
+      return context.getImageData(0, 0, w, h).data;
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
   };
   const { blendByDepth } = await import("./depth.ts");
   const out = ctx.createImageData(w, h);

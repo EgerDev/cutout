@@ -238,9 +238,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
                 preview: null,
                 width: kept ? result.width : 0,
                 height: kept ? result.height : 0,
+                resultBlob: kept,
+                resultUrl,
                 ...(kept
-                  ? { resultBlob: kept, resultUrl, status: "done" as const, cancelled: undefined }
-                  : {}),
+                  ? {
+                      status: "done" as const,
+                      cancelled: undefined,
+                      error: undefined,
+                      retryable: undefined,
+                    }
+                  : { diagnostics: undefined, removalNote: undefined }),
                 enhanced: { scale: result.scale, model: result.model, device: result.device },
               }
             : entry,
@@ -250,7 +257,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         ...(kept ? { phase: resultPhase(get().items, get().phase) } : {}),
       }));
       revoke(previous.sourceUrl);
-      if (kept) revoke(previous.resultUrl);
+      revoke(previous.resultUrl);
       closePreview(previous.preview);
       if (runtime.itemAborts.get(id) === controller) runtime.itemAborts.delete(id);
       if (!kept) get().reprocessItem(id);
@@ -273,7 +280,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const item = get().items.find((entry) => entry.id === id);
     if (!item || (item.status !== "done" && item.status !== "error")) return;
     runtime.itemAborts.get(id)?.abort();
-    revoke(item.resultUrl);
+    // Keep the previous cutout until the queue commits its replacement.
     set({
       items: get().items.map((entry) =>
         entry.id === id
@@ -282,10 +289,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
               status: "queued",
               error: undefined,
               cancelled: undefined,
-              resultBlob: null,
-              resultUrl: null,
-              diagnostics: undefined,
-              removalNote: undefined,
+              retryable: undefined,
             }
           : entry,
       ),
@@ -309,15 +313,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
   retryItem: (id) => {
     const item = get().items.find((i) => i.id === id);
-    if (!item || item.status !== "error" || item.retryable === false) return;
-    set({
-      items: get().items.map((i) =>
-        i.id === id ? { ...i, status: "queued", error: undefined, cancelled: undefined } : i,
-      ),
-      errorMessage: null,
-      phase: "processing",
-    });
-    void runQueue(runtime.job, get, set);
+    if (!item || (item.status !== "error" && !item.error) || item.retryable === false) return;
+    get().reprocessItem(id);
   },
   removeItem: (id) => {
     const item = get().items.find((i) => i.id === id);

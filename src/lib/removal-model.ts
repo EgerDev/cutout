@@ -8,6 +8,7 @@ import type { RemovalFailureKind } from "./removal-provider.ts";
 import { prepareRemovalEngine } from "./removal-prepared-engine.ts";
 import {
   REMOVAL_MODELS,
+  REMOVAL_MODEL_SHA256,
   removalModelRoute,
   disposeRemovalResources,
   removalCleanupFailure,
@@ -15,6 +16,7 @@ import {
   removalGpuDevice,
   evictRemovalModelCache,
   evictRemovalModelFile,
+  evictPinnedModelFile,
   isHubJsonFailure,
   isRemovalSessionFailure,
 } from "./removal-model-specs.ts";
@@ -336,15 +338,29 @@ async function initialize(
   let [processorResult, modelResult] = await Promise.allSettled([loadProcessor(), loadModel()]);
   await checkDevice();
   if (contextFailure()) throw contextFailure();
-  // A malformed JSON or failed SHA-256 must not survive the next load. Delete this model's
-  // cached files and retry only the failed half once, even when storage is unavailable.
+  // Remove failed SHA-256 files by their pinned name. An untyped JSON parse error has no filename.
   const integrityFailure = (result: PromiseSettledResult<unknown>) =>
     result.status === "rejected" && isRemovalModelIntegrityError(result.reason);
   const jsonFailure = (result: PromiseSettledResult<unknown>) =>
     result.status === "rejected" &&
     (isHubJsonFailure(result.reason) || isRemovalModelIntegrityError(result.reason));
+  const evictFailed = (results: readonly PromiseSettledResult<unknown>[]) => {
+    const failures = results.flatMap((result) =>
+      result.status === "rejected" && jsonFailure(result) ? [result.reason as unknown] : [],
+    );
+    const { evictIntegrityFile } = factories;
+    if (!evictIntegrityFile || !failures.every(isRemovalModelIntegrityError))
+      return boundedEviction(() => factories.evictModelCache?.(request.model));
+    const files = new Set(failures.map((error) => error.file));
+    return boundedEviction(async () => {
+      const evicted = await Promise.all(
+        [...files].map((file) => evictIntegrityFile(request.model, file)),
+      );
+      return evicted.some(Boolean);
+    });
+  };
   if (jsonFailure(processorResult) || jsonFailure(modelResult)) {
-    await boundedEviction(() => factories.evictModelCache?.(request.model));
+    await evictFailed([processorResult, modelResult]);
     [processorResult, modelResult] = await Promise.allSettled([
       processorResult.status === "rejected" ? loadProcessor() : processorResult.value,
       modelResult.status === "rejected" ? loadModel() : modelResult.value,
@@ -355,7 +371,7 @@ async function initialize(
     if (stillBad?.status === "rejected") {
       // The fresh copy did not parse either (a captive portal still answering): remove it again, so
       // the next try fetches, and say so. Without a cache the bytes came from the network: a load error.
-      const removed = await boundedEviction(() => factories.evictModelCache?.(request.model));
+      const removed = await evictFailed([processorResult, modelResult]);
       if (integrityFailure(stillBad)) {
         const cleanup = await disposeRemovalResources(
           [processorResult, modelResult].flatMap((result) =>
@@ -465,6 +481,12 @@ const defaultFactories: RemovalLoadFactories = {
   async evictModelCache(model) {
     const { transformers } = await import("./transformers.ts");
     return evictRemovalModelCache(model, transformers().env);
+  },
+  async evictIntegrityFile(model, file) {
+    const { transformers } = await import("./transformers.ts");
+    const { modelId, revision } = REMOVAL_MODELS[model];
+    if (!Object.hasOwn(REMOVAL_MODEL_SHA256[model], file)) return false;
+    return evictPinnedModelFile(modelId, revision, file, transformers().env);
   },
   async gpuDevice() {
     const { transformers } = await import("./transformers.ts");

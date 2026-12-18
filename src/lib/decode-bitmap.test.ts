@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { assertDecodableSize, bitmapFromBlob, imageSizeOf } from "./decode-bitmap.ts";
+import { tiffDimensions } from "./tiff.ts";
 import { CutoutError } from "./errors.ts";
 import { paddedGif } from "./fixtures/flat-gif.ts";
 
@@ -72,17 +75,22 @@ test("PNG signature refusal follows native rejection and leaves the valid ImageD
     );
   }
   assert.equal(constructions, 1, "a mismatched PNG signature must not construct ImageDecoder");
-  // Ingest keeps image/png as given, so a HEIC saved as .png arrives here and must still
-  // reach libheif. Under plain Node the Vite alias for heic-to is absent, so the attempted
-  // import is the evidence that the PNG guard did not refuse it first.
-  const heicNamedPng = Buffer.from("00000018667479706865696300000000686569636d696631", "hex");
-  await assert.rejects(
-    bitmapFromBlob(new Blob([heicNamedPng], { type: "image/png" })),
-    (error) =>
-      error instanceof Error &&
-      error.message !== "This image could not be decoded." &&
-      (error as { code?: string }).code === "ERR_MODULE_NOT_FOUND",
-  );
+  const hook = registerHooks({
+    resolve(id, context, next) {
+      if (id === "heic-to/csp")
+        return {
+          shortCircuit: true,
+          url: "data:text/javascript,export const heicTo = options => options",
+        };
+      return next(id, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const bytes = readFileSync(new URL("./fixtures/tiny.heic", import.meta.url));
+  for (const type of ["image/heic", "image/png"]) {
+    const blob = new Blob([bytes], { type });
+    assert.deepEqual(await bitmapFromBlob(blob), { blob, type: "bitmap" });
+  }
   assert.equal(constructions, 1);
 });
 
@@ -147,9 +155,9 @@ test("oversized TIFF is refused before any whole-file read, including metadata c
     };
     await assert.rejects(
       assertDecodableSize(blob, { pixels: 96_000_000, side: 16384 }),
-      /under 50 MB/,
+      /of 50 MiB or less/,
     );
-    await assert.rejects(stripOriginalMetadata(blob), /under 50 MB/);
+    await assert.rejects(stripOriginalMetadata(blob), /of 50 MiB or less/);
     await inspectImageMetadata(blob);
     assert.equal(reads, 0, magic);
   }
@@ -323,16 +331,50 @@ test("TIFF common gate uses effective devices and bytes, including empty MIME/ex
   }
 });
 
-test("TIFF truncated metadata and failed reads do not escape preflight as parser exceptions", async () => {
+test("first-page validation and the cleaned-size notice skip the pixel strip of a real TIFF", async () => {
+  const sharp = (await import("sharp")).default;
+  const { downscaleNotice } = await import("./metadata.ts");
+  const source = sharp({ create: { width: 400, height: 200, channels: 3, background: "#39634b" } });
+  const scan = await source.clone().tiff({ compression: "none" }).toBuffer();
+  const blob = new Blob([new Uint8Array(scan)], { type: "image/tiff" });
+  blob.arrayBuffer = () => {
+    throw new Error("whole-file read");
+  };
+  const slice = blob.slice.bind(blob);
+  let bytesRead = 0;
+  blob.slice = (start = 0, end = blob.size, type) => {
+    bytesRead += end - start;
+    return slice(start, end, type);
+  };
+  await assertDecodableSize(blob, { pixels: 80_000, side: 400 });
+  await assert.rejects(assertDecodableSize(blob, { pixels: 79_999, side: 400 }), /too large/);
+  await assert.rejects(assertDecodableSize(blob, { pixels: 80_000, side: 199 }), /too large/);
+  const png = await source.png().toBuffer();
+  assert.equal(await downscaleNotice(blob, new Blob([new Uint8Array(png)])), null);
+  assert.ok(scan.length > 240_000);
+  assert.ok(bytesRead < 4096, `read ${bytesRead} bytes across four size checks`);
+});
+
+test("TIFF truncated metadata and failed reads are refused as unmeasurable, never parser exceptions", async () => {
   const { tiffHeader } = await import("./fixtures/flat-tiff.ts");
   const bytes = tiffHeader(16, 8);
-  for (const end of [0, 4, 7, 8, 10, 15])
-    await assertDecodableSize(new Blob([bytes.slice(0, end)]), { pixels: 96_000_000, side: 16384 });
+  const limits = { pixels: 96_000_000, side: 16384 };
+  const unmeasured = (error: unknown) =>
+    error instanceof CutoutError && error.code === "memory" && /checked safely/.test(error.message);
+  // No TIFF signature yet: not a TIFF, so this gate has nothing to measure.
+  await assertDecodableSize(new Blob([bytes.slice(0, 0)]), limits);
+  // A TIFF whose first directory cannot be read is refused: a native decoder (Safari) would
+  // otherwise measure it by decoding it.
+  for (const end of [4, 7, 8, 10, 15, 60])
+    await assert.rejects(assertDecodableSize(new Blob([bytes.slice(0, end)]), limits), unmeasured);
   const broken = new Blob([bytes]);
-  broken.arrayBuffer = async () => {
-    throw new Error("read failed");
+  const slice = broken.slice.bind(broken);
+  broken.slice = (start, end) => {
+    if (start) throw new Error("directory read failed");
+    return slice(start, end);
   };
-  await assertDecodableSize(broken, { pixels: 96_000_000, side: 16384 });
+  await assert.rejects(assertDecodableSize(broken, limits), unmeasured);
+  await assertDecodableSize(new Blob([bytes]), limits);
 });
 
 // E01-O-01: browsers decode a JPEG with its EXIF orientation applied, so the size the engine budgets
@@ -462,4 +504,195 @@ test("E01-O-01: an over-budget rotated JPEG is resized to a portrait frame; with
       String(orientation),
     );
   assert.equal(await target(orientedJpeg(16000, 300, 6), 8, mac), null);
+});
+
+const GATE = { pixels: 24_000_000, side: 8192 };
+const refusedAsTooLarge = (error: unknown) =>
+  error instanceof CutoutError && error.code === "memory" && !/checked safely/.test(error.message);
+const refusedAsUnmeasured = (error: unknown) =>
+  error instanceof CutoutError && error.code === "memory" && /checked safely/.test(error.message);
+
+test("every raster type the byte sniffer accepts is measured by the size gate", async () => {
+  const { rasterHeads } = await import("./fixtures/raster-heads.ts");
+  const { sniffRasterType } = await import("./formats.ts");
+  for (const [label, head, type] of rasterHeads(1234, 567)) {
+    const bytes = new Uint8Array([...head, ...new Uint8Array(64)]);
+    // The sniffer and this list agree, so a type added to one cannot skip the other.
+    assert.equal(sniffRasterType(bytes.subarray(0, 64)), type, label);
+    // TIFF is measured by its own IFD-only reader inside the gate.
+    const size =
+      type === "image/tiff"
+        ? await tiffDimensions(bytes.slice().buffer)
+        : await imageSizeOf(new Blob([bytes]));
+    assert.deepEqual(size, { width: 1234, height: 567 }, label);
+    await assertDecodableSize(new Blob([bytes]), GATE);
+  }
+  for (const [label, head] of rasterHeads(9000, 9000))
+    await assert.rejects(
+      assertDecodableSize(new Blob([new Uint8Array([...head, ...new Uint8Array(64)])]), GATE),
+      refusedAsTooLarge,
+      label,
+    );
+});
+
+test("a raster whose size cannot be read is refused, not left to the decoder to measure", async () => {
+  const { rasterHeads } = await import("./fixtures/raster-heads.ts");
+  const { sniffRasterType } = await import("./formats.ts");
+  for (const [label, head, type] of rasterHeads(16, 8)) {
+    // The shortest prefix that still sniffs as this type: a truncated or damaged file.
+    let length = 1;
+    while (sniffRasterType(new Uint8Array(head.slice(0, length))) !== type) length++;
+    const signature = new Uint8Array(head.slice(0, length));
+    await assert.rejects(
+      assertDecodableSize(new Blob([signature]), GATE),
+      refusedAsUnmeasured,
+      label,
+    );
+  }
+  // A file whose bytes cannot be read at all is refused too.
+  const unreadable = new Blob([new Uint8Array(64)]);
+  unreadable.slice = () => {
+    throw new Error("NotReadableError");
+  };
+  await assert.rejects(assertDecodableSize(unreadable, GATE), refusedAsUnmeasured);
+  // Not a raster: SVG, text and empty files keep their own paths.
+  for (const other of ['<svg xmlns="http://www.w3.org/2000/svg"/>', "plain text", ""])
+    await assertDecodableSize(new Blob([other]), GATE);
+});
+
+test("a JPEG stuffed zero (FF 00) is skipped as libjpeg does, so a decoy frame cannot hide the real one", async () => {
+  const { jpegHead } = await import("./fixtures/raster-heads.ts");
+  const real = jpegHead(9000, 9000);
+  // SOI, a stuffed zero, two stray bytes, then a comment whose payload holds a 100×100 frame
+  // header. Read as a marker, FF 00 took "00 06" as its length and landed on the decoy.
+  const decoy = [0xff, 0xc0, 0, 17, 8, 0, 100, 0, 100, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
+  const comment = [0xff, 0xfe, 0, decoy.length + 2, ...decoy];
+  const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x00, 0x06, ...comment, ...real.slice(2)]);
+  assert.deepEqual(await imageSizeOf(new Blob([bytes])), { width: 9000, height: 9000 });
+  await assert.rejects(assertDecodableSize(new Blob([bytes]), GATE), refusedAsTooLarge);
+  // Ordinary stuffed zeros before the frame do not change a small photo's size.
+  const small = new Uint8Array([0xff, 0xd8, 0xff, 0x00, ...jpegHead(640, 480).slice(2)]);
+  assert.deepEqual(await imageSizeOf(new Blob([small])), { width: 640, height: 480 });
+});
+
+test("an icon is measured from its entries' own images, not the directory's 256-pixel bytes", async () => {
+  const { iconHead, pngHead } = await import("./fixtures/raster-heads.ts");
+  assert.deepEqual(await imageSizeOf(new Blob([new Uint8Array(iconHead(48, 48))])), {
+    width: 48,
+    height: 48,
+  });
+  assert.deepEqual(await imageSizeOf(new Blob([new Uint8Array(iconHead(64, 64, "dib"))])), {
+    width: 64,
+    height: 64,
+  });
+  // An entry whose PNG declares far more than the directory says is refused before decoding.
+  await assert.rejects(
+    assertDecodableSize(new Blob([new Uint8Array(iconHead(8000, 6500))]), GATE),
+    refusedAsTooLarge,
+  );
+  // Two entries: the larger one counts, whichever a decoder picks.
+  const two = [0, 0, 1, 0, 2, 0];
+  const small = pngHead(16, 16);
+  const large = pngHead(9000, 9000);
+  const entry = (bytes: number, offset: number) => [
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    32,
+    0,
+    bytes,
+    0,
+    0,
+    0,
+    offset,
+    0,
+    0,
+    0,
+  ];
+  const icon = [
+    ...two,
+    ...entry(small.length, 38),
+    ...entry(large.length, 38 + small.length),
+    ...small,
+    ...large,
+  ];
+  await assert.rejects(
+    assertDecodableSize(new Blob([new Uint8Array(icon)]), GATE),
+    refusedAsTooLarge,
+  );
+  // An entry pointing past the end, or holding neither PNG nor bitmap, cannot be measured.
+  const missing = iconHead(16, 16).slice(0, 22);
+  await assert.rejects(
+    assertDecodableSize(new Blob([new Uint8Array(missing)]), GATE),
+    refusedAsUnmeasured,
+  );
+});
+
+test("JPEG XL's SizeHeader is read from bare and boxed codestreams, including fixed ratios", async () => {
+  const { jxlCodestream, jxlContainer } = await import("./fixtures/raster-heads.ts");
+  const { jxlSizeHeader } = await import("./decode-bitmap.ts");
+  for (const [width, height] of [
+    [1, 1],
+    [512, 512],
+    [513, 8192],
+    [8193, 262144],
+    [262145, 3],
+  ])
+    assert.deepEqual(jxlSizeHeader(new Uint8Array(jxlCodestream(width!, height!))), {
+      width,
+      height,
+    });
+  // Ratio 3 is 4:3 of the height; ratio 7 is 2:1.
+  assert.deepEqual(jxlSizeHeader(new Uint8Array(jxlCodestream(0, 300, 3))), {
+    width: 400,
+    height: 300,
+  });
+  assert.deepEqual(jxlSizeHeader(new Uint8Array(jxlCodestream(0, 300, 7))), {
+    width: 600,
+    height: 300,
+  });
+  // "Small" sizes are multiples of 8: bit 16 set, then 5 bits of height/8 - 1 (4 → 40).
+  assert.deepEqual(jxlSizeHeader(new Uint8Array([0xff, 0x0a, 0b1001, 0b1000, 0])), {
+    width: 40,
+    height: 40,
+  });
+  assert.equal(jxlSizeHeader(new Uint8Array([0xff, 0x0a])), null);
+  assert.deepEqual(await imageSizeOf(new Blob([new Uint8Array(jxlContainer(7000, 5000))])), {
+    width: 7000,
+    height: 5000,
+  });
+  await assert.rejects(
+    assertDecodableSize(new Blob([new Uint8Array(jxlContainer(9000, 9000))]), GATE),
+    refusedAsTooLarge,
+  );
+});
+
+test("an animated AVIF is budgeted at its largest track as well as its still", async () => {
+  const { heifHead, sequenceMoov } = await import("./fixtures/raster-heads.ts");
+  const still = heifHead("avis\0\0\0\0avismif1avif", 320, 240);
+  // A small still and a large sequence: the decoder plays the sequence.
+  const both = new Uint8Array([...still, ...sequenceMoov(9000, 9000)]);
+  assert.deepEqual(await imageSizeOf(new Blob([both])), { width: 9000, height: 9000 });
+  await assert.rejects(assertDecodableSize(new Blob([both]), GATE), refusedAsTooLarge);
+  // A sequence with no still at all is measured by its track, and still passes when small.
+  const ftyp = still.slice(0, still[3]);
+  const only = new Uint8Array([...ftyp, ...sequenceMoov(640, 480)]);
+  assert.deepEqual(await imageSizeOf(new Blob([only])), { width: 640, height: 480 });
+  await assertDecodableSize(new Blob([only]), GATE);
+});
+
+test("a fragmented sequence with its track header first is measured past the box limit", async () => {
+  const { heifHead, sequenceMoov } = await import("./fixtures/raster-heads.ts");
+  const still = heifHead("avis\0\0\0\0avismif1avif", 1, 1);
+  const ftyp = still.slice(0, still[3]);
+  const fragment = [0, 0, 0, 8, ...[..."moof"].map((c) => c.charCodeAt(0))];
+  const bytes = new Uint8Array([
+    ...ftyp,
+    ...sequenceMoov(640, 480),
+    ...Array.from({ length: 80 }, () => fragment).flat(),
+  ]);
+  assert.deepEqual(await imageSizeOf(new Blob([bytes])), { width: 640, height: 480 });
 });

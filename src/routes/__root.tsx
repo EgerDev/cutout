@@ -1,5 +1,7 @@
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { APP_DESCRIPTION, APP_NAME, APP_TITLE } from "@/lib/brand";
+import { restoreTheme, THEME_COLOR, THEME_SCRIPT } from "@/lib/theme";
 import appCss from "../styles.css?url";
 
 /**
@@ -22,9 +24,8 @@ export const Route = createRootRoute({
         { title: notFound ? `Page not found · ${APP_NAME}` : APP_TITLE },
         ...(notFound ? [{ name: "robots", content: "noindex" }] : []),
         { name: "description", content: APP_DESCRIPTION },
-        { name: "theme-color", media: "(prefers-color-scheme: light)", content: "#f3f1eb" },
-        { name: "theme-color", media: "(prefers-color-scheme: dark)", content: "#10100e" },
-        { name: "color-scheme", content: "light dark" },
+        { name: "theme-color", content: THEME_COLOR.graphite },
+        { name: "color-scheme", content: "dark light" },
         { name: "apple-mobile-web-app-capable", content: "yes" },
         { name: "mobile-web-app-capable", content: "yes" },
         { name: "apple-mobile-web-app-title", content: APP_NAME },
@@ -57,9 +58,11 @@ export const Route = createRootRoute({
 });
 
 function RootDocument() {
+  useEffect(restoreTheme, []);
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
         <HeadContent />
       </head>
       <body>

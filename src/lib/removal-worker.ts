@@ -6,7 +6,7 @@
 import { adoptHostEnv, type ClientEnv } from "./device.ts";
 import type { ConsumerProgress } from "./engine.ts";
 import { navigatorGpu, requestCompatibleAdapter } from "./gpu-compat.ts";
-import { rememberGpuFailure } from "./removal-provider.ts";
+import { clearRemovalFailureRecords, rememberGpuFailure } from "./removal-provider.ts";
 import type { RemovalMode, SubjectBox } from "./editor/model.ts";
 
 type Request = (
@@ -20,7 +20,7 @@ type Request = (
       boxes: SubjectBox[];
     }
   | { type: "abort"; id: number }
-) & { env?: ClientEnv; noWebgpu?: boolean };
+) & { env?: ClientEnv; noWebgpu?: boolean; failureGeneration?: number };
 
 const scope = self as unknown as { document?: unknown };
 if (typeof scope.document === "undefined" && typeof OffscreenCanvas !== "undefined") {
@@ -49,7 +49,7 @@ if (typeof scope.document === "undefined" && typeof OffscreenCanvas !== "undefin
 }
 
 const aborts = new Map<number, AbortController>();
-const warmups = new Set<AbortController>();
+let failureGeneration = 0;
 /** One cut at a time: a superseded run finishing its edge cleanup next to the new one
  *  held two full-size buffer sets at once, twice the peak memory on a phone. */
 let queue: Promise<void> = Promise.resolve();
@@ -79,10 +79,9 @@ addEventListener("message", (event: MessageEvent<Request>) => {
   // Registered now, so an abort that arrives while the job waits its turn is kept.
   const controller = new AbortController();
   aborts.set(data.id, controller);
-  if (data.type === "warmup") warmups.add(controller);
-  else for (const warmup of warmups) warmup.abort();
-  queue = queue
-    .then(() => handle(data, controller))
+  const job = (
+    data.type === "warmup" ? handle(data, controller) : queue.then(() => handle(data, controller))
+  )
     // handle() rejects only when its own error reply could not be cloned. Send the text, so
     // the caller still settles; a rejected queue also never ran any later job.
     .catch((error: unknown) => {
@@ -95,6 +94,7 @@ addEventListener("message", (event: MessageEvent<Request>) => {
         detail: describe(error),
       });
     });
+  if (data.type !== "warmup") queue = job;
 });
 
 async function handle(data: Exclude<Request, { type: "abort" }>, controller: AbortController) {
@@ -111,7 +111,12 @@ async function handle(data: Exclude<Request, { type: "abort" }>, controller: Abo
     controller.signal.throwIfAborted();
     // WebGPU already failed on the page or in an earlier worker; this one would retry it on
     // every image. In a worker this sets only the in-process flag (there is no localStorage).
-    if (data.noWebgpu) rememberGpuFailure("gpu-mask");
+    const generation = data.failureGeneration ?? 0;
+    if (generation > failureGeneration) {
+      failureGeneration = generation;
+      clearRemovalFailureRecords(null);
+    }
+    if (data.noWebgpu && generation === failureGeneration) rememberGpuFailure();
     const engine = await import("./engine.ts");
     runtime = (await import("./removal-runtime.ts")).removalRuntime;
     before = runtime.provenance();
@@ -142,11 +147,11 @@ async function handle(data: Exclude<Request, { type: "abort" }>, controller: Abo
       });
       return;
     }
-    const blob = await engine.refineWithUserCrops(data.source, data.base, data.boxes, {
+    const result = await engine.refineWithUserCrops(data.source, data.base, data.boxes, {
       signal: controller.signal,
       onProgress,
     });
-    postMessage({ type: "done", id, result: { blob, provenance: recordOfThisJob() } });
+    postMessage({ type: "done", id, result: { ...result, provenance: recordOfThisJob() } });
   } catch (error) {
     postMessage({
       type: "error",
@@ -164,6 +169,5 @@ async function handle(data: Exclude<Request, { type: "abort" }>, controller: Abo
     });
   } finally {
     aborts.delete(id);
-    warmups.delete(controller);
   }
 }

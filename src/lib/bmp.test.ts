@@ -2,18 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { encodeBmp } from "./bmp.ts";
 
-test("BMP keeps a transparent pixel as zero alpha", async () => {
-  const data = new Uint8ClampedArray([10, 20, 30, 0, 40, 50, 60, 255]);
-  const blob = encodeBmp(data, 2, 1);
+test("BMP writes both rows top-down and preserves alpha", async () => {
+  const data = new Uint8ClampedArray([
+    10, 20, 30, 0, 40, 50, 60, 255, 70, 80, 90, 128, 1, 2, 3, 255,
+  ]);
+  const blob = encodeBmp(data, 2, 2);
   assert.equal(blob.type, "image/bmp");
   const bytes = new Uint8Array(await blob.arrayBuffer());
   assert.equal(bytes[0], 0x42);
   assert.equal(bytes[1], 0x4d);
-  const offset = new DataView(bytes.buffer).getUint32(10, true);
-  assert.equal(bytes[offset + 3], 0);
-  assert.equal(bytes[offset + 7], 255);
-  assert.equal(bytes[offset], 30);
-  assert.equal(bytes[offset + 2], 10);
+  const header = new DataView(bytes.buffer);
+  assert.equal(header.getInt32(22, true), -2);
+  const offset = header.getUint32(10, true);
+  assert.deepEqual(
+    [...bytes.slice(offset)],
+    [30, 20, 10, 0, 60, 50, 40, 255, 90, 80, 70, 128, 3, 2, 1, 255],
+  );
 });
 
 test("BMP describes its BGRA pixels with valid BITMAPV5 channel masks", async () => {

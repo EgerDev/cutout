@@ -90,14 +90,18 @@ test("odd dimensions crop both HEIF layers with signed offsets and distinct prop
   );
 });
 
-function hvcCs(bytes: Uint8Array) {
+function itemPropertyBoxes(bytes: Uint8Array) {
   const meta = boxes(bytes).find((box) => box.type === "meta");
   assert.ok(meta);
   const iprp = boxes(bytes, meta.start + 4, meta.end).find((box) => box.type === "iprp");
   assert.ok(iprp);
   const ipco = boxes(bytes, iprp.start, iprp.end).find((box) => box.type === "ipco");
   assert.ok(ipco);
-  return boxes(bytes, ipco.start, ipco.end)
+  return boxes(bytes, ipco.start, ipco.end);
+}
+
+function hvcCs(bytes: Uint8Array) {
+  return itemPropertyBoxes(bytes)
     .filter((box) => box.type === "hvcC")
     .map((box) => [...bytes.slice(box.start, box.end)]);
 }
@@ -188,13 +192,83 @@ function sequence(
 }
 
 function av1Properties(bytes: Uint8Array) {
-  const meta = boxes(bytes).find((box) => box.type === "meta")!;
-  const iprp = boxes(bytes, meta.start + 4, meta.end).find((box) => box.type === "iprp")!;
-  const ipco = boxes(bytes, iprp.start, iprp.end).find((box) => box.type === "ipco")!;
-  return boxes(bytes, ipco.start, ipco.end)
+  return itemPropertyBoxes(bytes)
     .filter((box) => box.type === "av1C")
     .map((box) => [...bytes.slice(box.start, box.end)]);
 }
+
+test("AVIF writes the range and CICP values of actual encoder sequence headers", async () => {
+  for (const [hex, range] of [
+    ["12000a0c00000002afff803440434061", 0x80], // Playwright Chromium 153.0.8010.12
+    ["12000a0c00000002afff803440434041", 0], // Google Chrome 158.0.8127.89
+  ] as const) {
+    const file = muxHeif(
+      "avif",
+      {
+        type: "av01",
+        width: 64,
+        height: 64,
+        channels: 3,
+        description: null,
+        data: Uint8Array.from(Buffer.from(hex, "hex")),
+      },
+      null,
+    );
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const color = itemPropertyBoxes(bytes).find((box) => box.type === "colr");
+    assert.ok(color);
+    assert.deepEqual(
+      [...bytes.slice(color.start, color.end)],
+      [110, 99, 108, 120, 0, 1, 0, 13, 0, 1, range],
+    );
+  }
+});
+
+test("HEIC writes the encoder's reported CICP and omits colr when range is unknown", async () => {
+  const item = {
+    type: "hvc1",
+    width: 64,
+    height: 64,
+    channels: 3,
+    // WebKit 26.6, VideoToolbox HEVC SPS signals full range with no CICP triplet.
+    description: Uint8Array.from(
+      Buffer.from(
+        "012160000000b000000000001ef000fcfdf8f800000f03a00001001740010c01ffff216000000300b0000003000003001e3c09a100010020420101216000000300b0000003000003001ea02081059cf924489bf971360080a2000100084401c0252f013240",
+        "hex",
+      ),
+    ),
+    data: Uint8Array.from(
+      Buffer.from("000000172601ad0ec0557f0e6a71fffe0abf21ef7640d6266d3fc0", "hex"),
+    ),
+  } satisfies Parameters<typeof muxHeif>[1];
+  const colorSpace: VideoColorSpaceInit = {
+    primaries: "bt709",
+    transfer: "iec61966-2-1",
+    matrix: "bt709",
+    fullRange: true,
+  };
+  const bytes = new Uint8Array(await muxHeif("heic", { ...item, colorSpace }, null).arrayBuffer());
+  const color = itemPropertyBoxes(bytes).find((box) => box.type === "colr");
+  assert.ok(color);
+  assert.deepEqual(
+    [...bytes.slice(color.start, color.end)],
+    [110, 99, 108, 120, 0, 1, 0, 13, 0, 1, 0x80],
+  );
+  const unknown = new Uint8Array(
+    await muxHeif("heic", item, { ...item, channels: 1 }).arrayBuffer(),
+  );
+  assert.deepEqual(
+    itemPropertyBoxes(unknown).map((box) => box.type),
+    ["hvcC", "ispe", "pixi", "hvcC", "ispe", "pixi", "auxC"],
+  );
+  const meta = boxes(unknown).find((box) => box.type === "meta")!;
+  const iprp = boxes(unknown, meta.start + 4, meta.end).find((box) => box.type === "iprp")!;
+  const ipma = boxes(unknown, iprp.start, iprp.end).find((box) => box.type === "ipma")!;
+  assert.deepEqual(
+    [...unknown.slice(ipma.start + 8, ipma.end)],
+    [0, 1, 3, 0x81, 0x82, 0x83, 0, 2, 4, 0x84, 0x85, 0x86, 0x87],
+  );
+});
 
 test("av1C follows sequence levels, tier, monochrome and bit depth; ftyp makes no unproved profile claim (S3-C-PLATFORM-13)", async () => {
   for (const [level, options, flags] of [

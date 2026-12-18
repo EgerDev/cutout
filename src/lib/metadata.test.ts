@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { crc32 } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 import { formatAspectRatio } from "./aspect-ratio.ts";
 import {
   detectAiGeneration,
@@ -379,7 +379,7 @@ test("stripWebpMetadata removes EXIF and XMP chunks and updates VP8X flags", asy
   // RIFF header (12 bytes)
   const riffHeader = Buffer.from("RIFF\0\0\0\0WEBP", "ascii");
 
-  // VP8X chunk: 4 len + 4 'VP8X' + 10 bytes data (flags byte at index 0 has EXIF=0x04, XMP=0x08)
+  // VP8X chunk: 4 len + 4 'VP8X' + 10 bytes data (flags byte at index 0 has EXIF=0x08, XMP=0x04)
   const vp8xPayload = Buffer.alloc(10);
   vp8xPayload[0] = 0x04 | 0x08; // EXIF and XMP flags set
   const vp8xChunk = Buffer.concat([
@@ -705,8 +705,8 @@ test("originals whose size cannot be read give no notice rather than a wrong one
   assert.equal(await downscaleNotice(new Blob(["not an image"]), pngOfSize(10, 10)), null);
 });
 
-/** Little-endian APP1 EXIF whose IFD0 holds Orientation and a GPS pointer (a phone photo). */
-function orientedGpsJpeg(orientation: number) {
+/** Little-endian EXIF whose IFD0 holds Orientation and a GPS pointer. */
+function orientedGpsExif(orientation: number) {
   const le16 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
   const le32 = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff];
   const entry = (tag: number, type: number, count: number, value: number[]) => [
@@ -729,7 +729,11 @@ function orientedGpsJpeg(orientation: number) {
     ...entry(1, 2, 2, [0x4e, 0, 0, 0]), // GPSLatitudeRef "N"
     ...le32(0),
   ];
-  const payload = [...Buffer.from("Exif\0\0", "latin1"), ...tiff];
+  return Buffer.from(tiff);
+}
+
+function orientedGpsJpeg(orientation: number) {
+  const payload = [...Buffer.from("Exif\0\0", "latin1"), ...orientedGpsExif(orientation)];
   const app1 = [
     0xff,
     0xe1,
@@ -773,6 +777,101 @@ test("a cleaned JPEG keeps its orientation and nothing else from EXIF", async ()
     await (await stripOriginalMetadata(new Blob([orientedGpsJpeg(1)]))).arrayBuffer(),
   );
   assert.equal(ExifReader.load(arrayBufferOf(upright)).Orientation, undefined);
+});
+
+test("cleaned PNG and WebP decode to the same oriented pixels and drop private EXIF", async () => {
+  const sharp = (await import("sharp")).default;
+  const pixels = Buffer.from([255, 0, 0, 0, 255, 0, 0, 0, 255, 128, 0, 0, 0, 128, 0, 0, 0, 128]);
+  for (const format of ["png", "webp"] as const) {
+    for (let orientation = 1; orientation <= 8; orientation++) {
+      const image = sharp(pixels, { raw: { width: 3, height: 2, channels: 3 } })
+        .withMetadata({ orientation })
+        .withExifMerge({ IFD0: { Artist: "Fixture artist" } });
+      const original = await (
+        format === "png" ? image.png() : image.webp({ lossless: true })
+      ).toBuffer();
+      assert.ok(original.includes("Fixture artist"));
+      assert.equal(hasEmbeddedMetadata(original), true);
+      const output = await stripOriginalMetadata(new Blob([new Uint8Array(original)]));
+      assert.equal(output.type, "image/" + format);
+      const cleaned = Buffer.from(await output.arrayBuffer());
+      const meta = await sharp(cleaned).metadata();
+      assert.equal(meta.orientation, orientation === 1 ? undefined : orientation);
+      assert.equal(cleaned.includes("Fixture artist"), false);
+      assert.equal(hasEmbeddedMetadata(cleaned), false);
+      const decode = (bytes: Buffer) =>
+        sharp(bytes).autoOrient().raw().toBuffer({ resolveWithObject: true });
+      const displayed = await decode(cleaned);
+      assert.deepEqual(displayed, await decode(original));
+      assert.deepEqual(
+        [displayed.info.width, displayed.info.height],
+        orientation >= 5 ? [2, 3] : [3, 2],
+      );
+      if (orientation === 2) assert.deepEqual([...displayed.data.subarray(0, 3)], [0, 0, 255]);
+      if (format === "webp") assert.equal(cleaned[20]! & 0x0c, orientation === 1 ? 0 : 0x08);
+    }
+  }
+});
+
+test("cleaning an oriented animated WebP keeps both frames, timing and loop count", async () => {
+  const sharp = (await import("sharp")).default;
+  const original = await sharp(Buffer.from([255, 0, 0, 0, 255, 0, 0, 0, 255, 128, 0, 0]), {
+    raw: { width: 2, height: 2, pageHeight: 1, channels: 3 },
+  })
+    .withMetadata({ orientation: 8 })
+    .withExifMerge({ IFD0: { Artist: "Fixture artist" } })
+    .webp({ lossless: true, delay: [100, 250], loop: 3 })
+    .toBuffer();
+  const cleaned = Buffer.from(
+    await (await stripOriginalMetadata(new Blob([new Uint8Array(original)]))).arrayBuffer(),
+  );
+  const decoded = sharp(cleaned, { animated: true });
+  const { pages, pageHeight, loop, delay, orientation } = await decoded.metadata();
+  assert.deepEqual(
+    { pages, pageHeight, loop, delay, orientation },
+    { pages: 2, pageHeight: 1, loop: 3, delay: [100, 250], orientation: 8 },
+  );
+  assert.deepEqual(
+    await decoded.raw().toBuffer(),
+    await sharp(original, { animated: true }).raw().toBuffer(),
+  );
+  assert.equal(cleaned.includes("Fixture artist"), false);
+  assert.equal(hasEmbeddedMetadata(cleaned), false);
+});
+
+test("cleaning an oriented APNG preserves every animation chunk byte for byte", async () => {
+  // Two 1×1 RGBA frames with different pixels and delays.
+  const control = (sequence: number, ticks: number) => {
+    const fc = Buffer.alloc(26);
+    fc.writeUInt32BE(sequence);
+    fc.writeUInt32BE(1, 4);
+    fc.writeUInt32BE(1, 8);
+    fc.writeUInt16BE(ticks, 20);
+    fc.writeUInt16BE(100, 22);
+    return pngChunk("fcTL", fc);
+  };
+  const animation = Buffer.concat([
+    pngChunk("acTL", Buffer.from([0, 0, 0, 2, 0, 0, 0, 3])),
+    control(0, 10),
+    pngChunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255]))),
+    control(1, 25),
+    pngChunk(
+      "fdAT",
+      Buffer.concat([Buffer.from([0, 0, 0, 2]), deflateSync(Buffer.from([0, 0, 255, 0, 255]))]),
+    ),
+    IEND,
+  ]);
+  const exif = orientedGpsExif(6);
+  const original = Buffer.concat([PNG_SIGNATURE, IHDR, pngChunk("eXIf", exif), animation]);
+  const cleaned = Buffer.from(
+    await (await stripOriginalMetadata(new Blob([original]))).arrayBuffer(),
+  );
+  assert.deepEqual(cleaned.subarray(-animation.length), animation);
+  assert.equal(hasEmbeddedMetadata(original), true);
+  assert.equal(hasEmbeddedMetadata(cleaned), false);
+  const tags = (await import("exifreader")).default.load(arrayBufferOf(cleaned));
+  assert.equal(tags.Orientation?.value, 6);
+  assert.equal(tags.GPSLatitudeRef, undefined);
 });
 
 test("only an orientation-only APP1 counts as clean", () => {

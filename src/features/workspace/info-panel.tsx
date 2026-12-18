@@ -429,6 +429,14 @@ function InfoPanelContent({ open, mobile }: SheetProps) {
           </h3>
           <dl className="info-fields">
             <Field label="Method" value={methodLabel(method, provider, item?.model)} />
+            <Field
+              label="Recovery"
+              value={
+                item?.removalNote === "keyed"
+                  ? "Used background key after model attempt"
+                  : undefined
+              }
+            />
             <Field label="Ran on" value={providerLabel(provider)} />
             <Field
               label="Enhanced"
@@ -658,6 +666,6 @@ function methodLabel(
 function providerLabel(provider?: "webgpu" | "wasm" | "fallback") {
   if (provider === "webgpu") return "Graphics card (WebGPU)";
   if (provider === "wasm") return "Processor (WebAssembly)";
-  if (provider === "fallback") return "Compatibility mode";
+  if (provider === "fallback") return undefined;
   return "This device";
 }

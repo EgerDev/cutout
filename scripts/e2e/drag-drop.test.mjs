@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { appCandidates, e2eUrl } from "../app-url.mjs";
 import { launchChrome } from "../chrome.mjs";
 import { cutoutOrSkip } from "../require-server.mjs";
+import { waitForCutout } from "./cutout-result.mjs";
 
 async function main(t) {
   const appUrl = await cutoutOrSkip(
@@ -13,7 +14,7 @@ async function main(t) {
   );
   if (!appUrl) return;
 
-  const browser = await launchChrome();
+  const browser = await launchChrome({ bypassCSP: false });
   // Close on failure too; an open browser keeps the test process (and CI) alive.
   t.after(() => browser.close());
   const context = await browser.newContext();
@@ -100,10 +101,8 @@ async function main(t) {
   await page.waitForSelector(".stage-media", { timeout: 10000 });
   console.log("Stage media appeared after drop!");
 
-  await page.waitForSelector('[role="toolbar"]', { timeout: 45000 });
-  console.log("Background removal succeeded from drag and drop!");
-
-  console.log("Drag & Drop test completed successfully!");
+  const result = await waitForCutout(page, "dragged-sample.jpg");
+  assert.equal(result.count, 1);
 }
 
 // A missing server is reported as skipped (failed under CUTOUT_REQUIRE_E2E), not as a pass.

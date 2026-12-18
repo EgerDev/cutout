@@ -81,7 +81,7 @@ export type EditSettings = Readonly<{
   customColor: string;
   backgroundImageUrl: string | null;
   backgroundBlob: Blob | null;
-  /** Blur radius for the blurred-original background, in px at a 1000 px canvas. */
+  /** Blur radius in full-resolution output pixels. */
   blurAmount: number;
   /** Blur less where the original is near the camera (Depth Anything on device). */
   blurDepth: boolean;
@@ -254,11 +254,7 @@ export function recordHistory(
   const last = history.at(-1);
   if (coalesce && last?.key === key && time - last.time < 500)
     return [...history.slice(0, -1), { ...last, time }];
-  const next = [...history.slice(-39), { settings, key, time }];
-  // The newest entry stays even when it alone is over budget: dropping it leaves no undo at all.
-  while (next.length > 1 && historyBytes(next.map((entry) => entry.settings)) > 64_000_000)
-    next.shift();
-  return next;
+  return [...history.slice(-39), { settings, key, time }];
 }
 const ASPECTS: Partial<Record<Preset, number>> = {
   square: 1,
@@ -378,9 +374,18 @@ export function placement(
   if (settings.preset === "original")
     return scaleRect({ x: 0, y: 0, width, height }, settings.scale);
   if (settings.preset === "trim") {
+    // The crop (subject plus padding, in output pixels) is contained and centred in the
+    // canvas, so a smaller preview or sheet cell, or an explicit export size, scales both.
     const pad = trimPad(settings);
+    const crop = trimCanvas(bounds, settings);
+    const fit = Math.min(width / Math.max(1, crop.width), height / Math.max(1, crop.height));
     return scaleRect(
-      { x: pad, y: pad, width: bounds.width, height: bounds.height },
+      {
+        x: (width - crop.width * fit) / 2 + pad * fit,
+        y: (height - crop.height * fit) / 2 + pad * fit,
+        width: bounds.width * fit,
+        height: bounds.height * fit,
+      },
       settings.scale,
     );
   }
@@ -434,23 +439,41 @@ export function uniqueNames(names: readonly string[], extension: string): string
   });
 }
 
-export function historyBytes(maps: readonly SettingsMap[]): number {
-  const blobs = new Set<Blob>();
-  for (const map of maps)
-    for (const settings of Object.values(map))
-      if (settings.backgroundBlob) blobs.add(settings.backgroundBlob);
-  return [...blobs].reduce((total, blob) => total + blob.size, 0);
-}
-export function boundFuture(maps: readonly SettingsMap[]): readonly SettingsMap[] {
-  const next = maps.slice(0, 40);
-  while (next.length > 1 && historyBytes(next) > 64_000_000) next.pop();
-  return next;
+/** Keep nearest undo/redo steps first. Only backgrounds kept alive by history cost bytes. */
+export function boundHistory(
+  settings: SettingsMap,
+  past: readonly HistoryEntry[],
+  future: readonly SettingsMap[],
+) {
+  const seen = new Set(Object.values(settings).map((s) => s.backgroundBlob));
+  let bytes = 0,
+    undo = 0,
+    redo = 0;
+  const fits = (map: SettingsMap) => {
+    const added = new Set(
+      Object.values(map)
+        .map((s) => s.backgroundBlob)
+        .filter((b): b is Blob => b !== null && !seen.has(b)),
+    );
+    const cost = [...added].reduce((sum, b) => sum + b.size, 0);
+    // Preserve at least one step even when a single background alone exceeds the budget.
+    if (cost && bytes + cost > 64_000_000 && undo + redo > 0) return false;
+    for (const blob of added) seen.add(blob);
+    bytes += cost;
+    return true;
+  };
+  for (let distance = 0; distance < Math.max(past.length, future.length); distance++) {
+    if (distance === undo && undo < past.length && fits(past[past.length - undo - 1]!.settings))
+      undo++;
+    if (distance === redo && redo < future.length && fits(future[redo]!)) redo++;
+  }
+  return { settings, past: past.slice(past.length - undo), future: future.slice(0, redo) };
 }
 /**
  * Each distinct background converted once and the result shared, so items that shared one
  * background before a save share one Blob after resume: history and its byte budget count a
  * Blob once. A store can hand back one copy per item (WebKit's IndexedDB does), so blobs of
- * the same type and size are also compared by content. A failed conversion gives null.
+ * the same type and size are also compared by content. Validate one background at a time.
  */
 export async function shareBackgrounds<T>(
   blobs: readonly (Blob | null | undefined)[],
@@ -472,35 +495,33 @@ export async function shareBackgrounds<T>(
     return pending;
   };
   const owners = new Map<Blob, Promise<T | null>>();
-  const out: Promise<T | null>[] = [];
+  const out: (T | null)[] = [];
   for (const blob of blobs) {
     if (!blob) {
-      out.push(Promise.resolve(null));
+      out.push(null);
       continue;
     }
     let owner = owners.get(blob);
     for (const [seen, result] of owners) {
       if (owner) break;
       if (seen.size !== blob.size || seen.type !== blob.type) continue;
-      const [a, b] = await Promise.all([digest(seen), digest(blob)]);
+      const a = await digest(seen);
+      const b = await digest(blob);
       if (a !== null && a === b) owner = result;
     }
     if (!owner) owners.set(blob, (owner = convert(blob).catch(() => null)));
-    out.push(owner);
+    out.push(await owner);
   }
-  return Promise.all(out);
+  return out;
 }
-export function restoreSettings(settings: EditSettings): EditSettings {
-  if (!settings.backgroundBlob)
-    return {
-      ...settings,
-      backgroundImageUrl: null,
-      background:
-        settings.background.type === "image" ? { type: "transparent" } : settings.background,
-    };
-  const url = URL.createObjectURL(settings.backgroundBlob);
+export function restoreSettings(
+  settings: EditSettings,
+  validatedBackground: Blob | null,
+): EditSettings {
+  const url = validatedBackground ? URL.createObjectURL(validatedBackground) : null;
   return {
     ...settings,
+    backgroundBlob: validatedBackground ?? settings.backgroundBlob,
     backgroundImageUrl: url,
     background: settings.background.type === "image" ? { type: "image", url } : settings.background,
   };

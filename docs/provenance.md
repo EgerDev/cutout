@@ -40,7 +40,7 @@ Removal-file byte verification proves identity, not the provenance or safety of 
 neural model. A local model mirror is a distribution decision and must retain the
 corresponding upstream obligations. No model pin changes are part of this migration.
 
-The README screenshot in `docs/editor-compare.png` is a native Chrome capture of the Cutout 0.1.0 editor at `fceafbc`. It shows the bundled sample after **Try a sample → Compare**. The original project UI and sample retain the terms in [the asset inventory](../public/CREDITS.md).
+The README screenshot in `docs/editor-compare.png` shows **Try a sample → Compare** in native Chrome. The capture used release-preparation build `fceafbc7a0f120e0bde4e282442c5289c1a8b0c3`. The release line first included the PNG at `af60ab0cb383b4f2bde7a2ac0437cfffb4e52993`. Its SHA-256 is `38583e9b4a2027fda597eed91fbd124ef7f9b329c3b136e3f738b9ac9009aadc`. The original project UI and sample retain the terms in [the asset inventory](../public/CREDITS.md).
 
 ## Container base image
 

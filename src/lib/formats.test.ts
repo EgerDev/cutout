@@ -33,6 +33,12 @@ test("previewBackground fills white when JPEG cannot keep transparency", () => {
   assert.deepEqual(previewBackground({ type: "transparent" }, "png"), { type: "transparent" });
 });
 
+test("an unavailable saved image background uses the plain export background", () => {
+  const unavailable = { type: "image", url: null } as const;
+  assert.deepEqual(previewBackground(unavailable, "png"), { type: "transparent" });
+  assert.deepEqual(previewBackground(unavailable, "jpeg"), { type: "color", color: "#ffffff" });
+});
+
 test("exportFormats always includes PNG, JPEG and BMP", () => {
   assert.deepEqual(exportFormats({ webp: true, avif: true, heic: true }), [
     "png",

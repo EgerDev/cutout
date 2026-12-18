@@ -16,6 +16,8 @@ First public release.
   presets, history.
 - Exports to PNG, JPEG, WebP, BMP, AVIF and HEIC (where the browser can encode them) and
   SVG for flat art; ZIP batches, contact sheets and sprite sheets.
+- Graphite is the default dark theme. Choose Paper in the header for a light theme.
+  The browser remembers the choice.
 - Optional saved workspace in the browser.
 - URL launch parameters (`?src=`, `preset`, `format`, `bg`, `download`, `name`).
 - MIT licence for original application/engine code, scoped third-party notices,
@@ -31,8 +33,9 @@ First public release.
   loading states, and motion that respects reduced-motion settings.
 - Complete source SBOM includes the server build graph; Nitro's optional cache peer
   now resolves without invalid dependency entries.
-- Wide expand/contract edits now use a sliding window. Transparent pixels are
-  cleared in a single pass. Output pixels match the previous implementation.
+- Expand / contract uses a sliding window to adjust alpha, and the edge cleanup clears
+  transparent pixels faster. The [12 MP comparison](docs/release/PERFORMANCE.md#edge-edit-implementation-comparison)
+  times those two pixel passes. Export encoding was outside the measurement.
 
 ### Fixed
 

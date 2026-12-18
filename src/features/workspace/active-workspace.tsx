@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from "react";
 import { Layers, Paintbrush, Redo2, Scan, Sparkles, Undo2 } from "lucide-react";
 import { clipboardImagesSupported } from "@/lib/clipboard";
 import { useExportCaps } from "./use-export-caps";
@@ -11,7 +11,6 @@ import { ENHANCE_OFFERED } from "@/lib/model-notices";
 import { BatchManager } from "./batch-manager";
 import { BatchStrip } from "./batch-strip";
 import { BrushEditor } from "./brush-editor";
-import { EnhanceEditor } from "./enhance-editor";
 import { CheckAreasOverlay } from "./check-areas-overlay";
 import { focusNextOnRemove } from "./focus-next";
 import { Stage } from "./stage";
@@ -20,6 +19,9 @@ import { SubjectEditor } from "./subject-editor";
 import { Toolbar } from "./toolbar";
 import { WorkspacePanels } from "./workspace-panels";
 const MemoStage = memo(Stage);
+const EnhanceEditor = lazy(async () => ({
+  default: (await import("./enhance-editor")).EnhanceEditor,
+}));
 // One element so the memoised stage keeps its props referentially stable.
 const checkOverlay = <CheckAreasOverlay />;
 const selectItem = (id: string) => useWorkspace.getState().selectItem(id);
@@ -49,7 +51,7 @@ function WorkspaceBatch() {
 }
 
 const isPending = (item: QueueItem) => item.status === "queued" || item.status === "working";
-const isStopped = (item: QueueItem) => item.status === "error" && item.cancelled === true;
+const isStopped = (item: QueueItem) => item.cancelled === true;
 
 function ImageSummary() {
   const active = useWorkspace((s) => s.items.find((item) => item.id === s.activeId));
@@ -70,17 +72,21 @@ function ImageSummary() {
       <span className="shrink-0 tabular-nums text-muted" role="status">
         {batch
           ? `${position}/${total} · ${ready} ready${stopped ? ` · ${stopped} stopped` : ""}`
-          : active.status === "done"
-            ? active.removalNote === "choose"
-              ? "Choose the subject"
-              : "Ready"
-            : active.status === "error"
-              ? active.cancelled
-                ? "Stopped"
-                : "Failed"
-              : active.status === "queued"
-                ? "Queued"
-                : "Processing"}
+          : isStopped(active)
+            ? active.resultBlob
+              ? "Reprocess stopped"
+              : "Stopped"
+            : active.status === "done"
+              ? active.removalNote === "choose"
+                ? "Choose the subject"
+                : active.removalNote === "keyed"
+                  ? "Used background key"
+                  : "Ready"
+              : active.status === "error"
+                ? "Failed"
+                : active.status === "queued"
+                  ? "Queued"
+                  : "Processing"}
       </span>
       {batch ? <BatchRun stopped={stopped} /> : null}
     </div>
@@ -141,14 +147,16 @@ function WorkspaceStage() {
     busy = useWorkspace((s) => s.previewBusy);
   const guides = useWorkspace((s) => s.showGuides);
   const masking = useWorkspace((s) => s.inspectMode === "mask");
+  const errorMessage = useWorkspace((s) => s.errorMessage);
   const plain = useWorkspace((s) => passthrough(activeSettings(s)));
-  const processing = active ? isPending(active) || isStopped(active) : false;
+  const failed = active?.status === "error" && !isStopped(active) && active.error !== errorMessage;
+  const processing = active ? isPending(active) || isStopped(active) || failed : false;
   const exportFile = useMemo(() => {
-    if (!plain || active?.status !== "done" || !active.resultBlob) return null;
+    if (!plain || !active?.resultBlob) return null;
     return new File([active.resultBlob], resultFilename(active.name, "png"), {
       type: active.resultBlob.type || "image/png",
     });
-  }, [plain, active?.status, active?.resultBlob, active?.name]);
+  }, [plain, active?.resultBlob, active?.name]);
   return (
     <div className="workspace-stage">
       <MemoStage
@@ -167,7 +175,7 @@ function WorkspaceStage() {
       </MemoStage>
       {guides ? <div className="stage-guides" aria-hidden /> : null}
       {processing ? (
-        <LiveStatus />
+        <LiveStatus failed={failed} />
       ) : busy ? (
         <span className="preview-busy" role="status">
           Updating preview…
@@ -177,36 +185,37 @@ function WorkspaceStage() {
   );
 }
 
-function LiveStatus() {
+function LiveStatus({ failed }: { failed: boolean }) {
   const active = useWorkspace((s) => s.items.find((item) => item.id === s.activeId));
   const message = useWorkspace((s) => s.progress.message);
   const progress = useWorkspace((s) => s.progress.progress);
   const single = useWorkspace((s) => s.items.length === 1);
   const stopped = active ? isStopped(active) : false;
-  const armed = useArmed(stopped ? "retry" : "stop");
+  const armed = useArmed(stopped || failed ? "retry" : "stop");
   if (!active) return null;
   const queued = active.status === "queued";
   // One image carries its own Stop; a batch keeps Stop and Resume on its status line.
-  const action = stopped ? (
-    <CapsuleAction
-      label="Retry"
-      name={single ? undefined : `Retry ${active.name}`}
-      armed={armed}
-      onClick={() => useWorkspace.getState().retryItem(active.id)}
-    />
-  ) : single ? (
-    <CapsuleAction
-      label="Stop"
-      name="Stop removing the background"
-      armed={armed}
-      onClick={() => useWorkspace.getState().cancelProcessing()}
-    />
-  ) : undefined;
+  const action =
+    (stopped || failed) && active.retryable !== false ? (
+      <CapsuleAction
+        label="Retry"
+        name={single ? undefined : `Retry ${active.name}`}
+        armed={armed}
+        onClick={() => useWorkspace.getState().retryItem(active.id)}
+      />
+    ) : !failed && !stopped && single ? (
+      <CapsuleAction
+        label="Stop"
+        name="Stop removing the background"
+        armed={armed}
+        onClick={() => useWorkspace.getState().cancelProcessing()}
+      />
+    ) : undefined;
   return (
     <StatusCapsule
-      label={stopped ? "Stopped" : queued ? "Queued" : undefined}
+      label={stopped ? "Stopped" : failed ? "Failed" : queued ? "Queued" : undefined}
       message={message}
-      progress={stopped || queued ? undefined : progress}
+      progress={stopped || failed || queued ? undefined : progress}
       action={action}
     />
   );
@@ -242,8 +251,8 @@ function CapsuleAction({
 
 function WorkspaceToolbar({ mobile }: { mobile: boolean }) {
   const caps = useExportCaps();
-  const done = useWorkspace(
-    (s) => s.items.find((item) => item.id === s.activeId)?.status === "done",
+  const hasResult = useWorkspace((s) =>
+    Boolean(s.items.find((item) => item.id === s.activeId)?.resultBlob),
   );
   const comparing = useWorkspace((s) => s.comparing);
   const copied = useWorkspace((s) => s.copied);
@@ -255,7 +264,7 @@ function WorkspaceToolbar({ mobile }: { mobile: boolean }) {
     copying = useWorkspace((s) => s.copying);
   const clipboard = clipboardImagesSupported();
   const sharing = canShareFiles();
-  if (!done) return null;
+  if (!hasResult) return null;
   return (
     <div className="workspace-dock">
       <span role="status" className="sr-only">
@@ -375,7 +384,9 @@ function EditorActions({ mobile }: { mobile: boolean }) {
       </div>
       <BrushEditor open={editor === "brush"} onOpenChange={toggle("brush")} />
       {ENHANCE_OFFERED ? (
-        <EnhanceEditor open={editor === "enhance"} onOpenChange={toggle("enhance")} />
+        <Suspense>
+          <EnhanceEditor open={editor === "enhance"} onOpenChange={toggle("enhance")} />
+        </Suspense>
       ) : null}
       <SubjectEditor open={editor === "subject"} onOpenChange={toggle("subject")} />
       <BatchManager open={editor === "batch"} onOpenChange={toggle("batch")} />

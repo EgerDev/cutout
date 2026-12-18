@@ -122,7 +122,8 @@ function flatness(data: Uint8ClampedArray, stride: number, x: number, y: number)
 export function sampleMismatch(sample: StillSample, decoded: ArrayLike<number>) {
   const [r = 0, g = 0, b = 0, a = 0] = sample.rgba;
   const at = `${sample.x},${sample.y}`;
-  if (Math.abs(decoded[3]! - a) > 48)
+  // Flat clear and opaque patches must survive full-range to limited-range regressions.
+  if (Math.abs(decoded[3]! - a) > (a === 0 || a === 255 ? 15 : 48))
     return `alpha ${decoded[3]} at ${at} where the image has ${a}`;
   if (
     sample.colour &&
@@ -273,17 +274,19 @@ function encodeVideoFrame(
   quality: number,
   alpha: boolean,
 ) {
-  return new Promise<{ description: Uint8Array | null; data: Uint8Array }>((resolve, reject) => {
+  return new Promise<Pick<StillItem, "description" | "data" | "colorSpace">>((resolve, reject) => {
     const chunks: Uint8Array[] = [];
     let description: Uint8Array | null = null;
+    let colorSpace: VideoColorSpaceInit | undefined;
     const encoder = new VideoEncoder({
       output(chunk, meta) {
         const bytes = new Uint8Array(chunk.byteLength);
         chunk.copyTo(bytes);
         chunks.push(bytes);
-        const config = meta?.decoderConfig?.description;
-        if (config && !description)
-          description = Uint8Array.from(new Uint8Array(config as ArrayBuffer));
+        const config = meta?.decoderConfig;
+        if (config?.description && !description)
+          description = Uint8Array.from(new Uint8Array(config.description as ArrayBuffer));
+        colorSpace ??= config?.colorSpace;
       },
       error(error) {
         reject(error);
@@ -338,7 +341,7 @@ function encodeVideoFrame(
       .then(() => {
         encoder.close();
         if (!chunks.length) throw new Error("Encoding produced an empty image.");
-        resolve({ description, data: concat(chunks) });
+        resolve({ description, data: concat(chunks), colorSpace });
       })
       .catch((error) => {
         try {

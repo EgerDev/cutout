@@ -69,6 +69,9 @@ async function graphicCutout(context) {
     mimeType: "image/png",
     buffer: Buffer.from(png, "base64"),
   });
+  await page.waitForFunction(
+    () => window.__cutoutTest.useWorkspace.getState().items[0]?.status === "done",
+  );
   await page.getByRole("toolbar", { name: "Image actions" }).waitFor({ timeout: 60_000 });
   return page;
 }
@@ -173,12 +176,38 @@ test("deletion in another tab re-arms the warning and pauses that tab's autosave
       window.__cutoutTest.useWorkspace.getState().changeEdit({ feather: 4 });
     });
     await page.waitForFunction(() => typeof window.releaseStaleSave === "function");
+    // Delay JS notification after native deletion, so the stale upgrade sees only the request fence.
+    await other.evaluate(() => {
+      const remove = indexedDB.deleteDatabase.bind(indexedDB);
+      indexedDB.deleteDatabase = (...args) => {
+        const r = remove(...args);
+        const proxy = {};
+        r.onblocked = (event) => proxy.onblocked?.(event);
+        r.onerror = (event) => proxy.onerror?.(event);
+        r.onsuccess = (event) => {
+          window.finishDeletion = () => proxy.onsuccess?.(event);
+        };
+        return proxy;
+      };
+    });
     other.once("dialog", (confirm) => void confirm.accept());
     await other.getByRole("button", { name: "Delete saved workspace" }).click();
-    await dialog.getByText("Saved workspace deleted. Autosave is off.", { exact: true }).waitFor();
-    await dialog.getByRole("button", { name: "Enable local autosave" }).waitFor();
+    await other.waitForFunction(() => typeof window.finishDeletion === "function");
     await page.evaluate(() => window.releaseStaleSave());
     await page.waitForFunction(() => window.delayedOpenSettled);
+    assert.ok(
+      await page.evaluate(() => localStorage.getItem("cutout.saved")),
+      "completion receipt is still pending",
+    );
+    assert.equal(
+      await page.evaluate(async () =>
+        (await indexedDB.databases()).some((db) => db.name === "cutout-workspace"),
+      ),
+      false,
+    );
+    await other.evaluate(() => window.finishDeletion());
+    await dialog.getByText("Saved workspace deleted. Autosave is off.", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Enable local autosave" }).waitFor();
     await page.keyboard.press("Escape");
     await edit(page, { feather: 5 });
     await page.waitForTimeout(850);
@@ -263,15 +292,30 @@ test("reset cancels a pending autosave without reporting a storage error", async
     await page.evaluate(() => {
       const state = window.__cutoutTest.useWorkspace.getState();
       state.changeEdit({ feather: 6 });
+      window.originalSource = state.items[0].source;
+      window.originalRevision = localStorage.getItem("cutout.saved");
       state.reset();
     });
     await page.waitForTimeout(850);
     assert.equal(await dialog.getByText(/Not saved/).count(), 0);
-    assert.equal(
-      await page.evaluate(() => localStorage.getItem("cutout.saved")),
-      "1",
-      "reset leaves the previous saved copy available",
+    assert.ok(await dialog.getByRole("button", { name: "Enable local autosave" }).isDisabled());
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([window.originalSource], "pasted.png", { type: "image/png" }));
+      document.body.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true }),
+      );
+    });
+    await page.waitForFunction(
+      () => window.__cutoutTest.useWorkspace.getState().items[0]?.name === "pasted.png",
     );
+    await page.waitForTimeout(850);
+    assert.equal(
+      await page.evaluate(() => localStorage.getItem("cutout.saved") === window.originalRevision),
+      true,
+    );
+    assert.equal(await reloadAsks(page), true);
   } finally {
     await page.close();
   }
@@ -283,7 +327,8 @@ test("resume synchronizes a delayed deletion notification before using its saved
     window.addEventListener(
       "storage",
       (event) => {
-        if (event.key === "cutout:workspace-deleted") event.stopImmediatePropagation();
+        if (["cutout:workspace-deleted", "cutout.saved"].includes(event.key))
+          event.stopImmediatePropagation();
       },
       true,
     );
@@ -327,7 +372,8 @@ test("a pending autosave synchronizes deletion before treating a save as a fresh
     window.addEventListener(
       "storage",
       (event) => {
-        if (event.key === "cutout:workspace-deleted") event.stopImmediatePropagation();
+        if (["cutout:workspace-deleted", "cutout.saved"].includes(event.key))
+          event.stopImmediatePropagation();
       },
       true,
     );
@@ -404,15 +450,27 @@ test("a ZIP export counts as saving every image in it", async () => {
   }
 });
 
-test("a sprite sheet export counts as saving its frames", async () => {
-  const page = await sampleCutout();
+for (const [button, filename] of [
+  ["Sprite sheet + JSON", "sprites.zip"],
+  ["Contact sheet", "contact-sheet.png"],
+]) {
+  test(button + " preserves the unsaved cutout warning", async () => {
+    const page = await graphicCutout();
+    try {
+      assert.equal(await batchExport(page, button), filename);
+      assert.equal(await reloadAsks(page), true);
+    } finally {
+      await page.close();
+    }
+  });
+}
+test("an SVG trace preserves the unsaved cutout warning", async () => {
+  const page = await graphicCutout();
   try {
-    assert.equal(await batchExport(page, "Sprite sheet + JSON"), "sprites.zip");
-    assert.equal(
-      await reloadAsks(page),
-      false,
-      "a cutout exported as sprites should reload freely",
-    );
+    const download = page.waitForEvent("download");
+    await page.evaluate(() => window.__cutoutTest.useWorkspace.getState().downloadVector());
+    assert.match((await download).suggestedFilename(), /\.svg$/);
+    assert.equal(await reloadAsks(page), true);
   } finally {
     await page.close();
   }
@@ -523,5 +581,89 @@ test("the idle page reloads without asking", async () => {
     assert.equal(await reloadAsks(page), false);
   } finally {
     await page.close();
+  }
+});
+
+test("a confirmed replacement in another tab pauses the first writer and protects its open edits", async () => {
+  const context = await browser.newContext();
+  const first = await graphicCutout(context);
+  try {
+    await first.getByRole("button", { name: "Save workspace", exact: true }).click();
+    const firstDialog = first.getByRole("dialog", { name: "Saved workspace" });
+    await firstDialog.getByRole("button", { name: "Enable local autosave" }).click();
+    await firstDialog.getByText("Saved on this device.", { exact: true }).waitFor();
+    const other = await graphicCutout(context);
+    await edit(other, { feather: 7 });
+    await other.getByRole("button", { name: "Saved workspace", exact: true }).click();
+    const dialog = other.getByRole("dialog", { name: "Saved workspace" });
+    const save = dialog.getByRole("button", { name: "Enable local autosave" });
+    for (const accept of [false, true]) {
+      const decision = other.waitForEvent("dialog").then((question) => {
+        assert.match(question.message(), /Replace the saved workspace/);
+        return accept ? question.accept() : question.dismiss();
+      });
+      await save.click();
+      await decision;
+      if (!accept) assert.equal(await save.isEnabled(), true);
+    }
+    await dialog.getByText("Saved on this device.", { exact: true }).waitFor();
+    await firstDialog.getByText("Another tab saved the workspace. Autosave is off.").waitFor();
+    await first.keyboard.press("Escape");
+    assert.equal(await reloadAsks(first), true);
+    const revision = await other.evaluate(() => localStorage.getItem("cutout.saved"));
+    await edit(first, { feather: 3 });
+    await first.waitForTimeout(850);
+    assert.equal(await other.evaluate(() => localStorage.getItem("cutout.saved")), revision);
+  } finally {
+    await context.close();
+  }
+});
+
+test("two simultaneous first saves can commit only one workspace", async () => {
+  const context = await browser.newContext();
+  try {
+    const pages = await Promise.all([graphicCutout(context), graphicCutout(context)]);
+    // Withhold the notification to exercise IndexedDB's precondition in both real transactions.
+    for (const page of pages)
+      await page.evaluate(() => {
+        let ownReceipt = null;
+        const get = Storage.prototype.getItem,
+          set = Storage.prototype.setItem;
+        Storage.prototype.getItem = function (key) {
+          return key === "cutout.saved" ? ownReceipt : get.call(this, key);
+        };
+        Storage.prototype.setItem = function (key, value) {
+          if (key === "cutout.saved") ownReceipt = value;
+          else set.call(this, key, value);
+        };
+      });
+    const dialogs = pages.map((page) => page.getByRole("dialog", { name: "Saved workspace" }));
+    for (const page of pages) await page.getByRole("button", { name: "Save workspace" }).click();
+    for (const page of pages) page.on("dialog", (question) => question.accept());
+    await Promise.all(
+      dialogs.map((dialog) =>
+        dialog.getByRole("button", { name: "Enable local autosave" }).click(),
+      ),
+    );
+    const results = await Promise.all(
+      dialogs.map(async (dialog) => {
+        const outcome = dialog
+          .getByRole("status")
+          .filter({ hasText: /Saved on this device|Another tab saved/ });
+        await outcome.waitFor();
+        return outcome.innerText();
+      }),
+    );
+    assert.equal(
+      results.filter((message) => message === "Saved on this device.").length,
+      1,
+      results.join(", "),
+    );
+    assert.match(
+      results.find((message) => message !== "Saved on this device."),
+      /Another tab saved/,
+    );
+  } finally {
+    await context.close();
   }
 });

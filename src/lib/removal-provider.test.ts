@@ -48,7 +48,6 @@ function throwingStore(make: () => Error): RemovalFailureStore {
     },
     key: fail,
     getItem: fail,
-    setItem: fail,
     removeItem: fail,
   };
 }
@@ -175,30 +174,9 @@ test("C02: real transformers hub texts and WebKit's 'Load failed' are fetch-clas
   );
 });
 
-test("persists only genuine GPU failures and preserves their fingerprint", async () => {
-  // Given: clean page storage.
-  const { rememberGpuFailure, readGpuFailure } = await load();
-  const store = new MemoryStore();
-
-  // When: delivery and provider timing failures are offered before device loss.
-  assert.equal(rememberGpuFailure("network", store), false);
-  assert.equal(rememberGpuFailure("provider-init", store), false);
-  assert.equal(store.length, 0);
-  assert.equal(readGpuFailure(null), false);
-  assert.equal(rememberGpuFailure("gpu-device", store), true);
-
-  // Then: the current runtime reads the record as a usable failure signal.
-  assert.equal(readGpuFailure(store), true);
-  const record: unknown = JSON.parse(store.getItem(REMOVAL_FAILURE_KEY) ?? "null");
-  assert.equal(
-    typeof record === "object" && record !== null ? Reflect.get(record, "fingerprint") : undefined,
-    REMOVAL_RUNTIME_FINGERPRINT,
-  );
-});
-
 test("cleans stale fingerprints and legacy records while denied storage stays safe", async () => {
   // Given: a stale current record, two legacy records, and a denied-storage implementation.
-  const { rememberGpuFailure, readGpuFailure, clearRemovalFailureRecords } = await load();
+  const { readGpuFailure, clearRemovalFailureRecords } = await load();
   const store = new MemoryStore();
   store.setItem(
     REMOVAL_FAILURE_KEY,
@@ -213,37 +191,10 @@ test("cleans stale fingerprints and legacy records while denied storage stays sa
   clearRemovalFailureRecords(store);
   assert.equal(store.length, 0);
   assert.equal(readGpuFailure(denied()), false);
-  assert.equal(rememberGpuFailure("gpu-device", denied()), false);
   assert.doesNotThrow(() => clearRemovalFailureRecords(denied()));
 });
 
 // ---- Q7: GPU state when storage is denied or throws -------------------------------------------
-
-test("Q7: denied storage keeps the in-process failure", async () => {
-  // Given: a store whose every method throws SecurityError.
-  const { rememberGpuFailure, readGpuFailure } = await load();
-  const store = denied();
-
-  // When: a genuine GPU failure cannot be persisted.
-  const persisted = rememberGpuFailure("gpu-device", store);
-
-  // Then: the write reports false, but the process still knows, even through the throwing store.
-  assert.equal(persisted, false);
-  assert.equal(readGpuFailure(store), true);
-});
-
-test("Q7: a non-denial setItem throw returns false instead of escaping, and the flag is already set", async () => {
-  // Given: a store whose setItem throws a TypeError (red on r1: only denials were swallowed).
-  const { rememberGpuFailure, readGpuFailure } = await load();
-  const store = new MemoryStore();
-  store.setItem = () => {
-    throw new TypeError("quota-ish");
-  };
-
-  // When/Then: no throw, false return, and the failure is still readable without any store.
-  assert.equal(rememberGpuFailure("gpu-device", store), false);
-  assert.equal(readGpuFailure(null), true);
-});
 
 test("Q7: a non-denial getItem throw reads as no failure without escaping", async () => {
   // Given: fresh state and a store whose getItem throws a TypeError (red on r1).
@@ -262,33 +213,17 @@ test("Q7: a non-denial getItem throw reads as no failure without escaping", asyn
 test("Q7: clear resets the in-process failure even when the store throws", async () => {
   // Given: a confirmed failure.
   const { rememberGpuFailure, readGpuFailure, clearRemovalFailureRecords } = await load();
-  rememberGpuFailure("gpu-mask", null);
+  rememberGpuFailure();
   assert.equal(readGpuFailure(null), true);
 
   // When: Delete runs against a healthy store, and again against a broken one.
   clearRemovalFailureRecords(new MemoryStore());
   assert.equal(readGpuFailure(null), false);
-  rememberGpuFailure("gpu-device", null);
+  rememberGpuFailure();
   assert.doesNotThrow(() => clearRemovalFailureRecords(broken()));
 
   // Then: the flag is gone both times.
   assert.equal(readGpuFailure(null), false);
-});
-
-test("Q7: with no store at all the failure lives in the process flag only", async () => {
-  // Given/When: the worker case, where there is no storage.
-  const { rememberGpuFailure, readGpuFailure } = await load();
-  assert.equal(readGpuFailure(null), false);
-  const persisted = rememberGpuFailure("gpu-mask", null);
-
-  // Then: nothing is persisted, the flag answers, and non-GPU kinds never set it.
-  assert.equal(persisted, false);
-  assert.equal(readGpuFailure(null), true);
-  const fresh = await load();
-  fresh.rememberGpuFailure("network", null);
-  fresh.rememberGpuFailure("provider-init", null);
-  fresh.rememberGpuFailure("abort", null);
-  assert.equal(fresh.readGpuFailure(null), false);
 });
 
 test("Q7: a throwing localStorage getter never escapes remember, read, clear or availableStorage", async () => {
@@ -305,7 +240,7 @@ test("Q7: a throwing localStorage getter never escapes remember, read, clear or 
   try {
     // When/Then: the default parameter cannot throw outside the functions.
     assert.equal(availableStorage(), undefined);
-    assert.equal(rememberGpuFailure("gpu-device"), false);
+    rememberGpuFailure();
     assert.equal(readGpuFailure(), true);
     assert.doesNotThrow(() => clearRemovalFailureRecords());
     assert.equal(readGpuFailure(), false);
@@ -349,12 +284,12 @@ test("Q8: a legacy record for another user agent is ignored", async () => {
 });
 
 test("Q8: clear removes the legacy and the current record", async () => {
-  const { rememberGpuFailure, readGpuFailure, clearRemovalFailureRecords } = await load();
+  const { readGpuFailure, clearRemovalFailureRecords } = await load();
   const store = new MemoryStore();
   store.setItem(LEGACY_KEY, currentUserAgent());
   store.setItem("bg0:webgpu-failure:other", "whatever");
   store.setItem("keep", "me");
-  // The current record as an earlier version wrote it for a mask failure, and as gpu-device writes it now.
+  // Clear also removes the owned failure record written by earlier versions.
   store.setItem(
     REMOVAL_FAILURE_KEY,
     JSON.stringify({ version: 1, fingerprint: REMOVAL_RUNTIME_FINGERPRINT, kind: "gpu-mask" }),
@@ -362,10 +297,6 @@ test("Q8: clear removes the legacy and the current record", async () => {
   assert.equal(readGpuFailure(store), true);
 
   clearRemovalFailureRecords(store);
-  assert.deepEqual([...store.values.keys()], ["keep"]);
-  assert.equal(rememberGpuFailure("gpu-device", store), true);
-  clearRemovalFailureRecords(store);
-
   assert.deepEqual([...store.values.keys()], ["keep"]);
 });
 
@@ -492,7 +423,7 @@ test("Q4: a confirmed GPU failure and the load memo are independent, and one cle
   } = await load();
   noteWebgpuLoadFailure(loadError("network"));
   assert.equal(readGpuFailure(null), false);
-  rememberGpuFailure("gpu-mask", null);
+  rememberGpuFailure();
   assert.equal(readGpuFailure(null), true);
   assert.equal(webgpuLoadMemo(), "network");
 
@@ -529,19 +460,13 @@ test("C05 load: an AbortError-named loader failure with a live job is a coded fa
 
 // ---- E10-S-01: a mask failure judged from one image holds for this page only ----------------------
 
-test("E10-S-01: gpu-mask sets the session flag but writes no record; gpu-device still persists", async () => {
+test("E10-S-01: confirmed GPU failures are page-local", async () => {
   const { rememberGpuFailure, readGpuFailure } = await load();
   const store = new MemoryStore();
-  assert.equal(rememberGpuFailure("gpu-mask", store), false, "nothing persisted");
+  rememberGpuFailure();
   assert.equal(store.length, 0);
-  assert.equal(readGpuFailure(store), true, "this page still skips the GPU");
-  // The next visit (a fresh module) starts on WebGPU again.
-  const nextVisit = await load();
-  assert.equal(nextVisit.readGpuFailure(store), false);
-  // A lost device is still remembered across visits, as before.
-  assert.equal(nextVisit.rememberGpuFailure("gpu-device", store), true);
-  assert.equal(JSON.parse(store.getItem(REMOVAL_FAILURE_KEY) ?? "null").kind, "gpu-device");
-  assert.equal((await load()).readGpuFailure(store), true);
+  assert.equal(readGpuFailure(store), true);
+  assert.equal((await load()).readGpuFailure(store), false);
 });
 
 test("E10-S-01: a gpu-mask record an earlier version wrote is still read, expires on a new fingerprint, and Delete clears it", async () => {

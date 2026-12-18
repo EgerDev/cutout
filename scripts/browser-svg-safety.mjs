@@ -161,7 +161,7 @@ test("a saved workspace holding SVG is restored as PNG", async () => {
   }
 });
 
-test("one saved image that cannot be drawn does not stop the rest from resuming", async () => {
+test("a bad saved source is skipped and a bad saved background is retained with a warning", async () => {
   const page = await openWorkspace();
   try {
     await upload(page, "graphic.svg", "image/svg+xml", SVG);
@@ -177,7 +177,18 @@ test("one saved image that cannot be drawn does not stop the rest from resuming"
         activeIndex: 1,
         items: [
           { name: "broken.svg", source: broken, result: null, width: 96, height: 96, settings },
-          { name: "logo.svg", source: good, result: null, width: 96, height: 96, settings },
+          {
+            name: "logo.svg",
+            source: good,
+            result: s.items[0].source,
+            width: 96,
+            height: 96,
+            settings: {
+              ...settings,
+              background: { type: "image", url: "" },
+              backgroundBlob: broken,
+            },
+          },
         ],
       };
       const db = await new Promise((resolve, reject) => {
@@ -199,13 +210,26 @@ test("one saved image that cannot be drawn does not stop the rest from resuming"
     await page.getByRole("button", { name: "Saved workspace" }).click();
     await page.getByRole("button", { name: "Resume saved workspace" }).click();
     await page.waitForFunction(() => window.__cutoutTest.useWorkspace.getState().items.length > 0);
-    const restored = await page.evaluate(() => {
+    await page.waitForFunction(() =>
+      Boolean(window.__cutoutTest.useWorkspace.getState().previewBitmap),
+    );
+    const restored = await page.evaluate(async () => {
       const s = window.__cutoutTest.useWorkspace.getState();
-      return { names: s.items.map((item) => item.name), active: s.activeId, error: s.errorMessage };
+      const { backgroundBlob, backgroundImageUrl } = s.settings[s.activeId];
+      return {
+        names: s.items.map((item) => item.name),
+        active: s.activeId,
+        error: s.errorMessage,
+        backgroundImageUrl,
+        backgroundBytes: await backgroundBlob.text(),
+      };
     });
     assert.deepEqual(restored.names, ["logo.png"]);
     assert.ok(restored.active, "the image that could be restored is active");
     assert.match(restored.error ?? "", /couldn’t be restored/);
+    assert.match(restored.error ?? "", /restore the saved background for logo\.png/);
+    assert.equal(restored.backgroundImageUrl, null);
+    assert.equal(restored.backgroundBytes, "<svg");
   } finally {
     await context.close();
   }

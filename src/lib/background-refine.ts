@@ -24,15 +24,18 @@ const PROBE_MAX_SIDE = 192;
 
 export async function refineRemoval(
   source: Blob,
-  base: Blob,
+  base: Blob | HTMLCanvasElement,
   options: RefineRemovalOptions,
 ): Promise<RefinedRemoval> {
   options.signal?.throwIfAborted();
-  const baseBitmap = await createImageBitmap(base);
-  const probeScale = Math.min(1, PROBE_MAX_SIDE / Math.max(baseBitmap.width, baseBitmap.height));
-  const probe = canvas2d(baseBitmap.width * probeScale, baseBitmap.height * probeScale);
+  let bitmap: ImageBitmap | undefined;
+  const drawable = base instanceof Blob ? (bitmap = await createImageBitmap(base)) : base;
+  const encodeBase = () => (base instanceof Blob ? base : encodeCanvas(base));
+  const probeScale = Math.min(1, PROBE_MAX_SIDE / Math.max(drawable.width, drawable.height));
+  let probe: ReturnType<typeof canvas2d> | undefined;
   try {
-    probe.context.drawImage(baseBitmap, 0, 0, probe.canvas.width, probe.canvas.height);
+    probe = canvas2d(drawable.width * probeScale, drawable.height * probeScale);
+    probe.context.drawImage(drawable, 0, 0, probe.canvas.width, probe.canvas.height);
     const pixels = probe.context.getImageData(0, 0, probe.canvas.width, probe.canvas.height).data;
     const alpha = new Uint8Array(probe.canvas.width * probe.canvas.height);
     for (let index = 0; index < alpha.length; index += 1) alpha[index] = pixels[index * 4 + 3] ?? 0;
@@ -43,14 +46,14 @@ export async function refineRemoval(
       options.maxCrops,
     );
     const crops = options.crops?.length ? options.crops : diagnostics.crops;
-    if (crops.length === 0) return { blob: base, diagnostics, refinements: 0 };
+    if (crops.length === 0) return { blob: await encodeBase(), diagnostics, refinements: 0 };
 
     options.signal?.throwIfAborted();
     const sourceBitmap = await createImageBitmap(source, { imageOrientation: "from-image" });
     try {
-      const output = canvas2d(baseBitmap.width, baseBitmap.height);
+      const output = canvas2d(drawable.width, drawable.height);
       try {
-        output.context.drawImage(baseBitmap, 0, 0);
+        output.context.drawImage(drawable, 0, 0);
         let refinements = 0;
         for (let index = 0; index < crops.length; index += 1) {
           options.signal?.throwIfAborted();
@@ -87,7 +90,8 @@ export async function refineRemoval(
                   baseBounds.width,
                   baseBounds.height,
                 );
-                featherInto(current.data, refined.data, baseBounds.width, baseBounds.height);
+                if (!featherInto(current.data, refined.data, baseBounds.width, baseBounds.height))
+                  continue;
                 output.context.putImageData(current, baseBounds.x, baseBounds.y);
               } finally {
                 patch.canvas.width = 0;
@@ -102,7 +106,7 @@ export async function refineRemoval(
             input.canvas.height = 0;
           }
         }
-        if (refinements === 0) return { blob: base, diagnostics, refinements };
+        if (refinements === 0) return { blob: await encodeBase(), diagnostics, refinements };
         return { blob: await encodeCanvas(output.canvas), diagnostics, refinements };
       } finally {
         output.canvas.width = 0;
@@ -112,9 +116,8 @@ export async function refineRemoval(
       sourceBitmap.close();
     }
   } finally {
-    baseBitmap.close();
-    probe.canvas.width = 0;
-    probe.canvas.height = 0;
+    bitmap?.close();
+    if (probe) probe.canvas.width = probe.canvas.height = 0;
   }
 }
 
@@ -133,31 +136,39 @@ export function featherInto(
   height: number,
   band = featherBand(width, height),
 ) {
+  let changed = false;
   for (let y = 0; y < height; y += 1) {
     const wy = Math.min(1, Math.min(y + 1, height - y) / band);
     for (let x = 0; x < width; x += 1) {
       const w = Math.min(wy, Math.min(1, Math.min(x + 1, width - x) / band));
       const i = (y * width + x) * 4;
+      const r = base[i]!,
+        g = base[i + 1]!,
+        b = base[i + 2]!,
+        a = base[i + 3]!;
       if (w >= 1) {
         base[i] = refined[i]!;
         base[i + 1] = refined[i + 1]!;
         base[i + 2] = refined[i + 2]!;
         base[i + 3] = refined[i + 3]!;
-        continue;
+      } else {
+        const ra = refined[i + 3]! * w;
+        const ba = a * (1 - w);
+        const alpha = ra + ba;
+        if (alpha <= 0) {
+          base.fill(0, i, i + 4);
+        } else {
+          base[i] = (refined[i]! * ra + r * ba) / alpha;
+          base[i + 1] = (refined[i + 1]! * ra + g * ba) / alpha;
+          base[i + 2] = (refined[i + 2]! * ra + b * ba) / alpha;
+          base[i + 3] = alpha;
+        }
       }
-      const ra = refined[i + 3]! * w;
-      const ba = base[i + 3]! * (1 - w);
-      const alpha = ra + ba;
-      if (alpha <= 0) {
-        base.fill(0, i, i + 4);
-        continue;
-      }
-      base[i] = (refined[i]! * ra + base[i]! * ba) / alpha;
-      base[i + 1] = (refined[i + 1]! * ra + base[i + 1]! * ba) / alpha;
-      base[i + 2] = (refined[i + 2]! * ra + base[i + 2]! * ba) / alpha;
-      base[i + 3] = alpha;
+      changed ||=
+        a !== base[i + 3] || (a > 0 && (r !== base[i] || g !== base[i + 1] || b !== base[i + 2]));
     }
   }
+  return changed;
 }
 
 /** Ramp width: a tenth of the shorter side, kept between 4 and 24 pixels. */

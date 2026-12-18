@@ -3,6 +3,7 @@ import {
   colorToAlpha,
   dist2 as dist2rgb,
   hasContinuousTonalShading,
+  opaqueFraction,
   sampleBorder,
   stripPaper,
   tonalConcentration,
@@ -79,16 +80,19 @@ export async function applyEdgeDetailed(
   // GPU-backed: one made from raw pixels drew about ten times slower.
   // This canvas is not marked for readback, so the bitmap lands in GPU memory.
   const upload = canvas2d(width, height);
-  upload.context.putImageData(image, 0, 0);
-  const edited = await createImageBitmap(upload.canvas);
-  upload.canvas.width = 0;
-  upload.canvas.height = 0;
+  let edited: ImageBitmap;
+  try {
+    upload.context.putImageData(image, 0, 0);
+    edited = await createImageBitmap(upload.canvas);
+  } finally {
+    upload.canvas.width = upload.canvas.height = 0;
+  }
   let encoded: Promise<Blob> | null = null;
   const encode = () =>
     (encoded ??= (async () => {
       const out = canvas2d(width, height);
-      out.context.drawImage(edited, 0, 0);
       try {
+        out.context.drawImage(edited, 0, 0);
         return await encodeCanvas(out.canvas);
       } finally {
         out.canvas.width = 0;
@@ -210,16 +214,33 @@ export function zeroRgbIfTransparent(data: Uint8ClampedArray) {
     }
 }
 
+/** Recovery checks at most 96 × 96 pixels while the cleaned canvas is still available. */
+function cleanedLooksEmpty(canvas: HTMLCanvasElement) {
+  const width = Math.min(96, canvas.width);
+  const height = Math.min(96, canvas.height);
+  try {
+    const probe = canvas2d(width, height, { willReadFrequently: true });
+    try {
+      probe.context.drawImage(canvas, 0, 0, width, height);
+      return opaqueFraction(probe.context.getImageData(0, 0, width, height).data) < 0.008;
+    } finally {
+      probe.canvas.width = probe.canvas.height = 0;
+    }
+  } catch {
+    // Preserve the successful cut when the optional readback fails.
+    return false;
+  }
+}
+
 /**
- * Cleans a matte already in memory and encodes it: the model path hands its
- * pixels straight here, so a 12 MP photo is never written to PNG and read
- * back between inference and edge cleaning. Mutates `cutoutData`.
+ * Cleans a matte already in memory and transfers the canvas to the caller.
+ * Mutates `cutoutData`.
  */
 export async function finishCutoutData(
   cutoutData: ImageData,
   sourceData: ImageData,
-  options: { jpeg: boolean },
-): Promise<Blob> {
+  options: { jpeg: boolean; crop?: boolean },
+) {
   const { width, height } = cutoutData;
   const scene = processCutout(cutoutData.data, sourceData.data, width, height, {
     refine: true,
@@ -237,10 +258,14 @@ export async function finishCutoutData(
   const { canvas, context } = canvas2d(width, height, { willReadFrequently: true });
   try {
     context.putImageData(cutoutData, 0, 0);
-    return await encodeCanvas(canvas);
-  } finally {
+    return {
+      canvas,
+      cleanedEmpty: !options.crop && cleanedLooksEmpty(canvas),
+    };
+  } catch (error) {
     canvas.width = 0;
     canvas.height = 0;
+    throw error;
   }
 }
 

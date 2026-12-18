@@ -31,7 +31,7 @@ const OUTCOME_TEXT: Record<Outcome, string> = {
   timeout: "Took too long",
   failed: "Didn’t finish",
 };
-const CANCELLED_NOTE = "Stopped waiting. The model may finish preparing in the background.";
+const CANCELLED_NOTE = "Stopped waiting. Any finished model files stay on this device.";
 /** A config or two reads "under 1 MB" rather than "0 MB". */
 const cachedSize = (bytes: number) => (bytes < 1e6 ? "under 1 MB" : formatMB(bytes));
 const TIMEOUT_NOTE = "That took too long. Try again.";
@@ -102,7 +102,7 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
         (fraction) => {
           if (current()) setBusy((b) => (b[id] === undefined ? b : { ...b, [id]: fraction }));
         },
-        { signal: controller.signal },
+        { signal: controller.signal, ...(id === "birefnet" ? { timeoutMs: Infinity } : {}) },
       );
       return true;
     } catch (error) {

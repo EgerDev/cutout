@@ -93,8 +93,70 @@ test("Space activates a focused toolbar button instead of stealing the key for p
     await compare.focus();
     await page.keyboard.press("Space");
     assert.equal(await compare.getAttribute("aria-pressed"), "true");
+    await page.getByRole("button", { name: "Adjust", exact: true }).click();
+    const summary = page
+      .locator("#cutout-adjust:not([inert]) summary")
+      .filter({ hasText: "Framing & presets" });
+    await summary.focus();
+    const wasOpen = await summary.evaluate((s) => s.parentElement.open);
+    await page.keyboard.press("Space");
+    assert.equal(await summary.evaluate((s) => s.parentElement.open), !wasOpen);
   } finally {
     await page.close();
+  }
+});
+
+test("the light theme persists before hydration and follows the latest choice across tabs", async () => {
+  const context = await browser.newContext();
+  try {
+    const first = await context.newPage(),
+      second = await context.newPage();
+    await Promise.all([first.goto(appUrl), second.goto(appUrl)]);
+    await Promise.all(
+      [first, second].map((page) =>
+        page
+          .getByRole("button", { name: "Save workspace", exact: true })
+          .and(page.locator("button:enabled"))
+          .waitFor(),
+      ),
+    );
+    const toggle = (page) => page.getByRole("button", { name: "Light theme" });
+    await toggle(first).click();
+    await second.getByRole("button", { name: "Light theme", pressed: true }).waitFor();
+    // A queued older event must neither change the stored choice nor undo the newer selection.
+    await second.evaluate(() =>
+      window.dispatchEvent(new StorageEvent("storage", { key: "cutout:theme", newValue: null })),
+    );
+    assert.equal(await toggle(second).getAttribute("aria-pressed"), "true");
+    assert.equal(await first.evaluate(() => localStorage.getItem("cutout:theme")), "paper");
+    const prepaint = await context.newPage();
+    await prepaint.route("**/*", (route) =>
+      route.request().resourceType() === "script" ? route.abort() : route.continue(),
+    );
+    await prepaint.goto(appUrl);
+    assert.equal(await prepaint.locator("html").getAttribute("data-theme"), "paper");
+    const recovered = await context.newPage();
+    await recovered.route("**/guide", async (route) => {
+      const response = await route.fetch();
+      const html = await response.text();
+      const stale = html.replace(/(<h1\b[^>]*>)Guide(<\/h1>)/, "$1Old guide$2");
+      assert.notEqual(stale, html, "the prerendered heading differs from the client render");
+      await route.fulfill({ response, body: stale });
+    });
+    await recovered.goto(new URL("/guide", appUrl).href);
+    await recovered.getByRole("heading", { name: "Guide", exact: true }).waitFor();
+    await recovered.getByRole("button", { name: "Light theme", pressed: true }).waitFor();
+    assert.equal(await recovered.locator("html").getAttribute("data-theme"), "paper");
+    await toggle(second).click();
+    await first.getByRole("button", { name: "Light theme", pressed: false }).waitFor();
+    assert.equal(await first.locator("html").getAttribute("data-theme"), null);
+    assert.equal(
+      await first.locator('meta[name="theme-color"]').getAttribute("content"),
+      "#1f1e1c",
+    );
+    assert.equal(await first.evaluate(() => localStorage.getItem("cutout:theme")), null);
+  } finally {
+    await context.close();
   }
 });
 

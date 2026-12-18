@@ -73,7 +73,8 @@ export function useWorkspaceShortcuts(actions: {
         return;
       }
       const interactive =
-        target instanceof Element && target.closest('button, a, [role="button"], [role="slider"]');
+        target instanceof Element &&
+        target.closest('button, a, summary, [role="button"], [role="slider"]');
       if (interactive || event.shiftKey || event.repeat) return;
       if (key === " " && active?.status === "done") {
         event.preventDefault();

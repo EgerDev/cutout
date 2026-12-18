@@ -1,13 +1,11 @@
 # Cutout design system
 
-Updated 2026-10-24 for the final polish pass. This describes what ships; change it with the
-code.
+The theme tokens and their uses are defined in [the stylesheet](../src/styles.css).
 
 ## 1. Identity
 
-A quiet, local-first photo workbench. Warm paper surfaces, ink text, one slate-blue accent,
-a dominant canvas and compact, labelled tools. The photo is the subject: chrome never
-competes with it, and nothing animates on its own while you work.
+A local-first photo workbench with a dominant canvas and compact, labelled tools. Graphite
+uses dark surfaces and light controls. Paper reverses that contrast on warm, light surfaces.
 
 Personas: a first-time phone user removing one background; a keyboard-heavy desktop user
 working through a batch; someone on a slow connection or with reduced motion.
@@ -25,25 +23,27 @@ Principles:
 
 ## 2. Colour
 
-Tokens in `src/styles.css` (`@theme`, dark values under `prefers-color-scheme: dark`):
+Graphite is the default. The header switch selects Paper and stores it under
+`cutout:theme`. Returning to Graphite removes that preference. The inline script in
+`src/routes/__root.tsx` applies the saved choice before first paint. The stylesheet
+defines Graphite in `@theme` and Paper in `:root[data-theme="paper"]`.
 
-| Token                  | Light             | Dark              | Use                                                          |
-| ---------------------- | ----------------- | ----------------- | ------------------------------------------------------------ |
-| `bg`                   | #f3f1eb           | #10100e           | Page ground                                                  |
-| `elevated` / `float`   | #fffcf7           | #1a1916 / #22211c | Fields; docks, sheets, menus                                 |
-| `subtle`               | #ece8de           | #22211c           | Segmented tracks, code, notes                                |
-| `fg`                   | #1c1b16           | #f3f1ea           | Text, icons                                                  |
-| `muted`                | #6a685f           | #a3a095           | Secondary text, labels, values                               |
-| `faint`                | #9a978c           | #6f6d64           | Decoration only, never text                                  |
-| `accent` / `accent-fg` | #3d5a73 / #f7f4ee | #8aa4b8 / #10100e | Primary action, selection, focus                             |
-| `ok`                   | #2f6f4e           | #8fb89a           | Done state (always with an icon or label)                    |
-| `line`                 | fg 12%            | fg 12%            | Hairlines, field borders (32% with `prefers-contrast: more`) |
-| `checker-a/b`          | #e7e3d8 / #f6f3eb | #5a574c / #3f3d36 | Transparency only                                            |
+| Token                  | Graphite          | Paper             | Use                                      |
+| ---------------------- | ----------------- | ----------------- | ---------------------------------------- |
+| `bg`                   | #1f1e1c           | #f3f1ec           | Page                                     |
+| `elevated` / `float`   | #282725           | #fffcf0           | Fields, docks, sheets, menus             |
+| `subtle`               | #33322f           | #edebe6           | Segmented tracks, code, notes            |
+| `fg`                   | #f8f7f4           | #1f1e1c           | Text, icons                              |
+| `muted`                | #a8a6a3           | #5e5d58           | Secondary text, labels, values           |
+| `faint`                | #6f6e6b           | #8e8c86           | Decoration                               |
+| `accent` / `accent-fg` | #f3f1ec / #1f1e1c | #1f1e1c / #f3f1ec | Primary action and its label             |
+| `ok`                   | #8fb89a           | #3f6b4a           | Done state, paired with an icon or label |
+| `line`                 | fg 12%            | fg 12%            | Hairlines, 32% with increased contrast   |
+| `checker-a/b`          | #353432 / #2c2b29 | #e6e4d9 / #f2f0e5 | Transparency                             |
 
-Measured WCAG ratios: fg/bg 15.3 (dark 16.9); muted/bg 4.95 (7.27); muted/subtle 4.57
-(6.16); accent-fg/accent 6.58 (7.33); accent on float 7.06 (6.21). The accent fills one
-primary action per view; selection inside a control uses a raised neutral segment or a ring
-plus `aria-pressed`/`aria-checked`, never colour alone. `theme-color` follows the scheme.
+The browser’s theme colour follows the selected theme. Focus uses the accent ring.
+Selection also has a pressed or checked state. The [contrast tests](../src/lib/theme-contrast.test.ts)
+check text and primary labels at 4.5:1 and control borders at 3:1 in both palettes.
 
 ## 3. Typography
 

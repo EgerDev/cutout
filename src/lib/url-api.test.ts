@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   LAUNCH_MAX_BYTES,
   fetchLaunchSource,
+  imageName,
   nameFromUrl,
   needsConfirmation,
   parseLaunchParams,
@@ -308,4 +309,134 @@ test("a generic binary type that is not an image is refused from its first bytes
   } finally {
     restore();
   }
+});
+
+const GIF = [...new TextEncoder().encode("GIF89a"), 16, 0, 8, 0, 0, 0, 0];
+
+test("the linked image is fetched without cookies and without following redirects", async () => {
+  const seen: RequestInit[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    seen.push(init);
+    return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+      headers: { "content-type": "image/jpeg" },
+    });
+  }) as typeof fetch;
+  try {
+    await fetchLaunchSource("https://images.example/cat.jpg", null);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]!.credentials, "omit");
+    assert.equal(seen[0]!.mode, "cors");
+    assert.equal(seen[0]!.redirect, "manual");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a redirect is refused with a next step instead of contacting another host", async () => {
+  // What a browser returns for redirect: "manual": an opaque, status-0 response.
+  const opaque = new Response(null, { status: 200 });
+  Object.defineProperty(opaque, "type", { value: "opaqueredirect" });
+  Object.defineProperty(opaque, "status", { value: 0 });
+  Object.defineProperty(opaque, "ok", { value: false });
+  for (const response of [
+    opaque,
+    new Response(null, { status: 302, headers: { location: "https://other.example/a.jpg" } }),
+  ]) {
+    const restore = stubFetch(response);
+    try {
+      await assert.rejects(
+        fetchLaunchSource("https://images.example/cat.jpg", null),
+        /redirects to another address.*direct address/,
+      );
+    } finally {
+      restore();
+    }
+  }
+});
+
+test("cancelling a launch ends its download, not just the wait for it", async () => {
+  const original = globalThis.fetch;
+  let pulled = 0;
+  let cancelled = false;
+  let fetchSignal: AbortSignal | undefined;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    fetchSignal = init.signal ?? undefined;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(
+          pulled === 1 ? Uint8Array.of(0xff, 0xd8, 0xff, 0xe0) : new Uint8Array(1024),
+        );
+        return new Promise((resolve) => setTimeout(resolve, 5));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    // This body ignores the abort (worst case: chunks keep arriving), so stopping it is the
+    // fetcher's own doing, not the stub's.
+    return new Response(body, { headers: { "content-type": "image/jpeg" } });
+  }) as typeof fetch;
+  try {
+    const controller = new AbortController();
+    const download = fetchLaunchSource("https://images.example/big.jpg", null, controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+    await assert.rejects(
+      download,
+      (error: unknown) => error instanceof DOMException && error.name === "AbortError",
+    );
+    assert.equal(fetchSignal?.aborted, true, "the request itself was aborted");
+    assert.ok(cancelled, "the body was cancelled");
+    // Stopped at the next chunk, far short of the 50 MB cap (51 chunks of 1 MB).
+    assert.ok(pulled < 10, `pulled ${pulled} chunks`);
+    const after = pulled;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(pulled, after, "nothing more was downloaded");
+    // Already stopped: nothing is requested at all.
+    let requested = false;
+    globalThis.fetch = (async () => {
+      requested = true;
+      return new Response();
+    }) as typeof fetch;
+    await assert.rejects(
+      fetchLaunchSource("https://images.example/a.jpg", null, AbortSignal.abort()),
+      (error: unknown) => error instanceof DOMException && error.name === "AbortError",
+    );
+    assert.equal(requested, false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a linked file's name takes the extension of its bytes, so it is never routed as a drawing", async () => {
+  for (const [url, name, expected] of [
+    ["https://images.example/plan.dxf", null, "plan.gif"],
+    ["https://images.example/sheet.PDF", null, "sheet.gif"],
+    ["https://images.example/photo.gif", "drawing.skp", "drawing.gif"],
+    ["https://images.example/photo", "plan.dwg", "plan.gif"],
+    ["https://images.example/anim.GIF", null, "anim.GIF"],
+    ["https://images.example/x", "keep.gif", "keep.gif"],
+    ["https://images.example/.dxf", null, "image.gif"],
+  ] as const) {
+    const restore = stubFetch(
+      new Response(new Uint8Array(GIF), {
+        headers: { "content-type": "application/octet-stream" },
+      }),
+    );
+    try {
+      const file = await fetchLaunchSource(url, name);
+      assert.equal(file.type, "image/gif");
+      assert.equal(file.name, expected, `${url} ${name}`);
+    } finally {
+      restore();
+    }
+  }
+  // Existing extensions that already match are kept, whatever their case.
+  assert.equal(imageName("Photo.JPEG", "image/jpeg"), "Photo.JPEG");
+  assert.equal(imageName("scan.tif", "image/tiff"), "scan.tif");
+  assert.equal(imageName("icon.cur", "image/x-icon"), "icon.cur");
+  assert.equal(imageName("photo.png", "image/jpeg"), "photo.jpg");
+  assert.equal(nameFromUrl("https://x.test/favicon", "image/x-icon"), "favicon.ico");
 });

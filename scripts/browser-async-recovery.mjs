@@ -365,7 +365,12 @@ test("batch framing changes restart quality checks before filtered ZIP can proce
       ),
   );
   assert.equal(
-    await page.getByRole("button", { name: "Download all ZIP", exact: true }).isDisabled(),
-    false,
+    await page.getByText(/^[1-9] warnings?$/).count(),
+    2,
+    "the 512px preset upscales both 96px images",
   );
+  const download = page.getByRole("button", { name: "Download all ZIP", exact: true });
+  assert.equal(await download.isDisabled(), true, "every ready image has a warning");
+  await page.getByLabel("Skip images with quality warnings in ZIP", { exact: true }).uncheck();
+  assert.equal(await download.isEnabled(), true);
 });

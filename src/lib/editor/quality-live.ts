@@ -1,5 +1,6 @@
 import { MATTE_PREVIEW_MAX } from "./canvas.ts";
 import type { EditSettings } from "./model.ts";
+import { encodeExportFile } from "./export.ts";
 import { inspectQuality } from "./quality.ts";
 
 export async function inspectEditedQuality(
@@ -8,13 +9,24 @@ export async function inspectEditedQuality(
   settings: EditSettings,
   sourceWidth: number,
   sourceHeight: number,
-  encoded?: Readonly<{ width: number; height: number; metTarget: boolean; reduced?: boolean }>,
+  signal?: AbortSignal,
 ) {
-  const { alpha, width, height } = await editedAlpha(result, source, settings);
+  const { alpha, width, height } = await editedAlpha(result, source, settings, 256, signal);
+  signal?.throwIfAborted();
+  const encoded =
+    settings.targetKB === null
+      ? undefined
+      : await encodeExportFile({ result, source, settings }, signal);
   return inspectQuality({ alpha, width, height, sourceWidth, sourceHeight, settings, encoded });
 }
 
-export async function editedAlpha(result: Blob, source: File, settings: EditSettings, max = 256) {
+export async function editedAlpha(
+  result: Blob,
+  source: File,
+  settings: EditSettings,
+  max = 256,
+  signal?: AbortSignal,
+) {
   // Framing warnings describe the output. The source matte can touch its original
   // border while fitting comfortably inside a padded preset (or the reverse).
   const { renderCanvas } = await import("./render.ts");
@@ -30,7 +42,7 @@ export async function editedAlpha(result: Blob, source: File, settings: EditSett
         matchBackground: false,
       },
     },
-    { maxSide: max, matteMaxSide: MATTE_PREVIEW_MAX },
+    { maxSide: max, matteMaxSide: MATTE_PREVIEW_MAX, signal },
   );
   try {
     const width = canvas.width,

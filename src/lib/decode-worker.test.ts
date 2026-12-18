@@ -325,3 +325,50 @@ test("TIFF worker checks strict pixels and device sides before decodeImage", asy
     delete scope.postMessage;
   }
 });
+
+test("the worker walks a TIFF's directories before UTIF reads them, and decodes with MakerNotes off", async (t) => {
+  // UTIF is replaced by a recorder: hostile structure never reaches the real library.
+  const calls: Array<{ prm: unknown }> = [];
+  Object.assign(globalThis, { utifCalls: calls });
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "utif2" && context.parentURL?.includes("decode-worker.ts?utif-guard"))
+        return {
+          url: `data:text/javascript,${encodeURIComponent(
+            "export default { decode(buffer, prm) { globalThis.utifCalls.push({ prm }); return []; }, decodeImage() {}, toRGBA8() { return new Uint8Array(); } };",
+          )}`,
+          shortCircuit: true,
+        };
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const scope = globalThis as { addEventListener?: unknown; postMessage?: unknown };
+  let onMessage: ((event: { data: unknown }) => void) | undefined;
+  const waiting = new Map<number, (reply: Reply) => void>();
+  scope.addEventListener = (type: string, listener: typeof onMessage) => {
+    if (type === "message") onMessage = listener;
+  };
+  scope.postMessage = (reply: Reply) => waiting.get(reply.id)?.(reply);
+  t.after(() => {
+    delete scope.addEventListener;
+    delete scope.postMessage;
+  });
+  await import(new URL("./decode-worker.ts?utif-guard", import.meta.url).href);
+  const ask = (id: number, buffer: ArrayBuffer) =>
+    new Promise<Reply>((resolve) => {
+      waiting.set(id, resolve);
+      onMessage!({ data: { id, file: new Blob([buffer]), type: "image/tiff", maxEdge: 1600 } });
+    });
+  // IFD0's next pointer leads back to IFD0.
+  const looped = tinyTiff(16, 8);
+  new DataView(looped).setUint32(8 + 2 + 9 * 12, 8, true);
+  const refused = await ask(1, looped);
+  assert.equal(refused.error, "decode");
+  assert.match(refused.message ?? "", /damaged or too complex/);
+  assert.equal(calls.length, 0, "UTIF never saw the looped directory chain");
+  // A well-formed TIFF reaches UTIF, with MakerNote parsing off.
+  await ask(2, tinyTiff(16, 8));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.prm, { parseMN: false, debug: false });
+});

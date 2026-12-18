@@ -56,8 +56,8 @@ export function tapTotals(log) {
  * The one declared ordinary-lane exclusion: the opt-in real-model integrity rows in
  * scripts/browser-model-cache.mjs skip unless RUN_REAL_MODELS=1, an environment the
  * container deliberately does not receive without --real-models. The complementary
- * gate is the real-model lane (--real-models here, or the Mac run): a Linux CPU
- * container only offers software WebGPU, so it never certifies hardware behaviour.
+ * gate is the real-model lane (--real-models here and in hosted CI). Linux
+ * exercises BiRefNet's WASM weights, while the Mac lane uses WebGPU fp16.
  * `cases` pins the contract to the suite file by exact name and multiplicity: a
  * renamed, added, dropped, duplicated or merely prefix-sharing case fails.
  */
@@ -67,7 +67,7 @@ export const REAL_MODEL_EXCLUSION = {
   prefix: "P1 real integrity:",
   cases: [
     ...["page", "worker"].flatMap((realm) =>
-      ["onnx/model_fp16.onnx", "config.json", "preprocessor_config.json"].map(
+      ["ONNX weights", "config.json", "preprocessor_config.json"].map(
         (file) => `P1 real integrity: ${realm} heals tampered ${file}`,
       ),
     ),
@@ -317,7 +317,7 @@ async function main() {
         "node scripts/linux-ci.mjs --verify-skips LOGFILE [SUITE [COMMAND_EXIT]] [--real-models]\n" +
         "Use one --step per invocation for bounded runs. Reuse --logs to resume; --cleanup removes only this run's containers/compose volumes. Never runs host npm or mounts node_modules.\n" +
         `Ordinary runs tolerate exactly ${REAL_MODEL_EXCLUSION.count} named skips: the '${REAL_MODEL_EXCLUSION.prefix}' opt-in cases in scripts/browser-model-cache.mjs, matched by exact name — a missing, renamed, extra or duplicated case fails — which need RUN_REAL_MODELS=1 and MODEL_CACHE_PROFILE that never enter the container unflagged. ` +
-        `--real-models propagates both for the ${REAL_MODEL_EXCLUSION.step} step, persists the model cache at <logs>/real-model-profile, and requires --lock; it tolerates no skips and requires each declared case to pass under its own name, and it exercises software WebGPU, so the Mac run remains the hardware gate. ` +
+        `--real-models propagates both for the ${REAL_MODEL_EXCLUSION.step} step, persists the model cache at <logs>/real-model-profile, and requires --lock; it tolerates no skips and requires each declared case to pass under its own name using real WASM weights. ` +
         "--verify-skips checks a saved suite log against that declared exclusion set and its summary (exit 1 on any other, extra, missing or duplicated skip, and on a failed, cancelled, todo or incomplete run).",
     );
     return;
@@ -338,7 +338,7 @@ async function main() {
     const log = readFileSync(resolve(file), "utf8");
     let scope, expectedRuns;
     if (suite) {
-      const job = ["test", "dev-server"].find((job) => jobs[job].includes(suite));
+      const job = Object.keys(jobs).find((job) => jobs[job].includes(suite));
       const recipe = JSON.parse(readFileSync(resolve(repo, "package.json"), "utf8")).scripts[
         `test:${suite}`
       ];
@@ -484,7 +484,6 @@ async function main() {
       "lint",
       "audit",
       "build",
-      "mirror",
       "stack",
       "cleanup",
     ].includes(step);
@@ -722,12 +721,11 @@ async function main() {
         else if (step === "audit")
           script += "npm audit --omit=dev --audit-level=moderate && npm audit --audit-level=high";
         else if (step === "unit") script += "CUTOUT_REQUIRE_TOOLS=1 npm run test:unit";
-        else if (step === "mirror")
-          script +=
-            "VITE_MODEL_HOST=https://models.example/ npm run build; grep -rlq models.example .output/public/assets";
         else if (["typecheck", "lint", "build", "server"].includes(step))
           script += `npm run ${step === "server" ? "test:server" : step}`;
         else {
+          if (step === "mirror")
+            script += "export VITE_MODEL_HOST=https://models.example/cutout/; npm run build; ";
           const dev = job === "dev-server";
           const url = `http://127.0.0.1:${dev ? 8080 : 8081}/`;
           const start = dev
@@ -764,9 +762,11 @@ async function main() {
             ...(step === "install" || step === "tools"
               ? []
               : ["--user", "pwuser", "-e", "HOME=/home/pwuser"]),
-            // Preserve the opt-in real-model lane and legacy --ref wrapper; ordinary
-            // suites use stock Chromium except for explicit launchGraphicsChrome calls.
-            ...(scopedGraphics && !realModelStep ? ["-e", "CUTOUT_SOFTWARE_WEBGPU=0"] : []),
+            ...(scopedGraphics || job === "test" || job === "model-host"
+              ? ["-e", "CUTOUT_PINNED_BROWSER=1"]
+              : []),
+            // Keep the legacy --ref wrapper for snapshots predating explicit graphics launches.
+            ...(scopedGraphics ? ["-e", "CUTOUT_SOFTWARE_WEBGPU=0"] : []),
             ...(scopedGraphics && ["ui", "editor"].includes(step)
               ? ["-e", "CUTOUT_GRAPHICS_BACKEND=swiftshader"]
               : []),

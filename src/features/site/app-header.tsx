@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { APP_NAME } from "@/lib/brand";
 import { Mark } from "./site-rail";
+import { ThemeToggle } from "./theme-toggle";
 
 const SessionControls = lazy(() =>
   import("@/features/workspace/session-controls").then((m) => ({ default: m.SessionControls })),
@@ -55,6 +56,7 @@ export function AppHeader({
             <span className="header-label-short">New</span>
           </Button>
         ) : null}
+        <ThemeToggle />
         <Button
           id="shortcut-help-trigger"
           className="header-shortcuts"

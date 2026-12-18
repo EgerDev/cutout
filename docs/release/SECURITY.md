@@ -23,7 +23,7 @@ or the owner settings that are not yet what `docs/github-settings.md` describes.
 | [PR 4](https://github.com/EgerDev/cutout/pull/4) lucide-react 1.68.0  | Not an advisory                                                     | Do not merge as a security update                                   |
 | [PR 1](https://github.com/EgerDev/cutout/pull/1) Caddy digest         | Not an advisory                                                     | Do not merge this stale PR; refresh later                           |
 | Actions allowed from any source, SHA pinning not enforced             | Medium, control gap                                                 | Owner setting. Workflows in git are already pinned                  |
-| Depth and enhance weights are revision-pinned, not content-hashed     | Medium if a mirror is used; low on the default Hugging Face commits | Accepted for this release. Already stated in root `SECURITY.md`     |
+| Baseline depth and enhance weights had revision pins only             | Medium if a mirror is used; low on the default Hugging Face commits | Superseded. Depth is hash-checked on HTTPS. Enhance is withdrawn.   |
 | Production `?e2e` exposes the workspace store                         | Low                                                                 | Fix before or just after release; not a remote compromise by itself |
 | Contributor `npm ci` still runs dependency lifecycle scripts          | Low                                                                 | Align local install with CI when the docs are next touched          |
 
@@ -48,7 +48,7 @@ Live reads on 28 November 2026, repository `EgerDev/cutout`:
 
 Source read for this review: workflows, Dependabot config, Dockerfile,
 `scripts/patch-dependencies.mjs`, `scripts/install-wabt.sh`, `scripts/csp.mjs`,
-`server/headers.ts`, `server/middleware/headers.ts`, `server/middleware/methods.ts`,
+`server/headers.ts`, `server/plugins/headers.ts`, `server/middleware/methods.ts`,
 `deploy/Caddyfile`, `src/lib/url-api.ts`, `src/lib/limits.ts`, `src/lib/files.ts`,
 `src/lib/cad.ts`, `src/lib/decode-bitmap.ts`, `src/lib/transformers.ts`,
 `src/lib/removal-model-integrity.ts`, `src/lib/removal-worker.ts`,
@@ -177,9 +177,11 @@ Pinned versions that matter to the runtime, and why they stay:
 - `onnxruntime-node` is overridden to `1.30.0`. CI and Docker pass
   `--ignore-scripts` and set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`. The server does
   not load it.
-- `minimatch` is overridden to `11.0.5` for `eslint`, `@eslint/config-array`, and
-  `@typescript-eslint/typescript-estree`. One version appears in the lockfile.
-  Leave that override in place.
+- The 28 November review found `minimatch` pinned to `11.0.5` for `eslint`,
+  `@eslint/config-array`, and `@typescript-eslint/typescript-estree`. On 2 December
+  those overrides moved to `11.0.8`. The same lockfile update brought `cross-spawn`
+  to `7.1.2` and both copies of `ws` to `7.5.14` and `8.23.1`. Both the full
+  and production-only npm audits reported zero advisories on the updated lockfile.
 - `nitro` `3.0.260610-beta` is the server builder. It is a devDependency. The
   release SBOM comment in `.github/workflows/release.yml` is right to include it,
   because Nitro emits shipped server code.
@@ -223,7 +225,9 @@ Workflows:
 - Top-level permissions are `contents: read`, `permissions: {}` on release, or
   `read-all` on scorecard with a tighter job. CodeQL and scorecard add
   `security-events: write`. The archive release adds `contents: write`,
-  `id-token: write`, and `attestations: write` only on the tag-triggered job.
+  `id-token: write`, and `attestations: write` only on the tag-triggered signing
+  and publication job. The build job has read-only repository access. The signing
+  job downloads the artifact by ID and runs without a checkout.
 - Checkout uses `persist-credentials: false`.
 - Every `uses:` is a 40-character SHA with a version comment. Those SHAs match the tags.
 - `run:` scripts do not interpolate `github.event` issue or pull-request text.
@@ -365,6 +369,8 @@ without `includeSubDomains`, which matches the Caddyfile comment.
 
 ## Optional depth and enhance integrity
 
+This section records the baseline at `3b18556`. The candidate checks pinned depth files on secure origins and has withdrawn Enhance. [Current policy](../../SECURITY.md#accepted-risks)
+
 `verifyRemovalModelBytes` hashes every removal-model read, including a browser-cache
 hit, before cache put, JSON parse, or ONNX Runtime. Unknown removal files and
 mismatched bytes throw. If WebCrypto is missing in an insecure context, the function
@@ -407,7 +413,7 @@ from the security lane. The owner applies the settings. Astra applies the code.
    the CI install: `npm ci --ignore-scripts`, then `node scripts/patch-dependencies.mjs`.
    Keep `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` for anyone who does not pass
    `--ignore-scripts`.
-7. Optional, not required to ship: give depth and the two Swin2SR files the same
+7. **Superseded in the candidate.** The baseline recommendation was to give depth and the two Swin2SR files the same
    SHA-256 check as removal, or make `verifyRemovalModelBytes` fail closed on those
    ids instead of returning. Until that exists, do not describe optional models as
    hash-verified. Root `SECURITY.md` is already accurate on that point. Its

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { appCandidates, e2eUrl } from "../app-url.mjs";
 import { launchChrome } from "../chrome.mjs";
 import { cutoutOrSkip } from "../require-server.mjs";
+import { expectConfirm, waitForCutout } from "./cutout-result.mjs";
 
 async function main(t) {
   const appUrl = await cutoutOrSkip(
@@ -13,18 +14,18 @@ async function main(t) {
   if (!appUrl) return;
 
   console.log("Starting End-to-End Workflow Verification with Playwright...");
-  const browser = await launchChrome();
+  const browser = await launchChrome({ bypassCSP: false });
   // Close on failure too; an open browser keeps the test process (and CI) alive.
   t.after(() => browser.close());
   const context = await browser.newContext({
     permissions: ["clipboard-read", "clipboard-write"],
   });
   const page = await context.newPage();
-  page.on("dialog", (dialog) => void dialog.accept());
-
   const consoleErrors = [];
+  page.on("pageerror", (error) => consoleErrors.push(error.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error") consoleErrors.push(msg.text());
+    if (msg.type() === "error" && !msg.text().includes("[W:onnxruntime:"))
+      consoleErrors.push(msg.text());
   });
 
   console.log(`1. Navigating to ${appUrl} ...`);
@@ -51,22 +52,7 @@ async function main(t) {
   await page.waitForSelector(".stage-media", { timeout: 10000 });
   console.log("Preview appeared in Focus Workspace!");
 
-  // The editing toolbar appears while the item is still processing; the
-  // workspace dock (Compare/Copy/Adjust/Info) renders once the item is done.
-  console.log("Waiting for background removal inference to complete...");
-  await page.waitForSelector('[role="toolbar"]', { timeout: 45000 });
-  console.log("Toolbar appeared! Removal complete!");
-
-  await page.waitForFunction(
-    () =>
-      window.__cutoutTest.useWorkspace
-        .getState()
-        .items.find((i) => i.id === window.__cutoutTest.useWorkspace.getState().activeId)
-        ?.status === "done",
-    undefined,
-    { timeout: 60000 },
-  );
-  console.log("Item marked done; workspace dock is live.");
+  const sample = await waitForCutout(page, "sample.jpg");
 
   // Verify toolbar actions exist
   const compareBtn = await page.$('button[aria-label="Compare"], button:has-text("Compare")');
@@ -88,10 +74,11 @@ async function main(t) {
   assert.ok(slider, "Slider role active when comparing");
 
   // Test keyboard navigation on compare slider
+  const initialWipe = await slider.getAttribute("aria-valuenow");
   await slider.press("ArrowLeft");
   const wipeVal = await slider.getAttribute("aria-valuenow");
   console.log("Compare wipe value after ArrowLeft:", wipeVal);
-  assert.ok(Number(wipeVal) <= 50, "Wipe value responds to arrow keys");
+  assert.ok(wipeVal !== null && Number(wipeVal) < Number(initialWipe), "ArrowLeft moves the wipe");
 
   // 4. Test Adjust panel
   console.log("4. Testing Adjust panel...");
@@ -128,14 +115,14 @@ async function main(t) {
   console.log("6. Testing file input replacement with public/sample.jpg...");
   const input = await page.$('input[type="file"]');
   assert.ok(input, "File input exists");
-  await input.setInputFiles(resolve("public/sample.jpg"));
-
-  // Check that new processing begins and stage updates
-  await page.waitForSelector(".stage-media", { timeout: 5000 });
-  await page.waitForSelector('[role="toolbar"]', { timeout: 45000 });
-  console.log("Replacement image processed successfully!");
-
-  console.log("All E2E checks passed without fatal failures!");
+  const buffer = await readFile(new URL("../../public/sample.jpg", import.meta.url));
+  await Promise.all([
+    expectConfirm(page, /^Replace the open images\?/),
+    input.setInputFiles({ name: "replacement.jpg", mimeType: "image/jpeg", buffer }),
+  ]);
+  const replacement = await waitForCutout(page, "replacement.jpg", sample.id);
+  assert.equal(replacement.count, 1, "replacement removes the old item");
+  assert.deepEqual(consoleErrors, [], "no browser errors");
 }
 
 // A missing server is reported as skipped (failed under CUTOUT_REQUIRE_E2E), not as a pass.

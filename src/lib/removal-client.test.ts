@@ -211,7 +211,7 @@ test("Q7: the request carries noWebgpu from the page's persisted or in-process f
   void run(client).catch(() => {});
   assert.equal(latest().runs().at(-1)!.noWebgpu, false);
 
-  rememberGpuFailure("gpu-mask", null);
+  rememberGpuFailure();
   void run(client).catch(() => {});
   assert.equal(latest().runs().at(-1)!.noWebgpu, true);
 });
@@ -228,6 +228,25 @@ test("Q7: a worker result with webgpuBroken records the failure on the page thro
   assert.equal(readGpuFailure(null), true);
   void run(client).catch(() => {});
   assert.equal(latest().runs().at(-1)!.noWebgpu, true);
+});
+
+test("clearing removal data lets an existing worker try WebGPU again", async () => {
+  const client = await freshClient();
+  const job = run(client);
+  latest().reply({
+    type: "done",
+    id: lastRunId(),
+    result: { provider: "wasm", workerHadGpu: true, webgpuBroken: true },
+  });
+  await job;
+  const before = latest().runs().at(-1)!;
+  clearRemovalFailureRecords(null);
+  const next = run(client);
+  const after = latest().runs().at(-1)!;
+  assert.equal(after.noWebgpu, false);
+  assert.notEqual(after.failureGeneration, before.failureGeneration);
+  latest().reply({ type: "done", id: after.id, result: { provider: "webgpu" } });
+  await next;
 });
 
 // ---------------------------------------------------------------------------------------
@@ -794,8 +813,8 @@ test("C30 TESTS-7: refine message, progress and result cross the client boundary
     id: request.id,
     progress: { stage: "finishing", progress: 0.98, message: "" },
   });
-  w.reply({ type: "done", id: request.id, result: { blob: base, provenance } });
-  assert.equal(await refined, base);
+  w.reply({ type: "done", id: request.id, result: { blob: base, provenance, refinements: 0 } });
+  assert.deepEqual(await refined, { blob: base, refinements: 0 });
   assert.deepEqual(seen, [0.98]);
   assert.equal(client.lastRemovalProvenance(), provenance);
 });

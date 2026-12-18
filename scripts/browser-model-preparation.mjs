@@ -31,6 +31,7 @@ const REPO = {
 export async function prepareModel(id, onProgress, options = {}) {
   const prep = (globalThis.__prep ??= { calls: [], plan: {}, releases: [] });
   const call = { id, aborted: false };
+  prep.unbounded = options.timeoutMs === Infinity;
   prep.calls.push(call);
   const signal = options.signal;
   let step = prep.plan[id] ?? prep.plan["*"] ?? "resolve";
@@ -94,13 +95,14 @@ const cachedFiles = (page, id) =>
     return (await listModelCache()).find((entry) => entry.id === id).files;
   }, id);
 
-test("Cancel ends the panel's wait, says the model may still finish, and offers Download again", async () => {
+test("Cancel ends the panel's wait, explains what stays, and offers Download again", async () => {
   const { page, close } = await openPanel({ birefnet: "hang" });
   try {
     await page.getByRole("button", { name: "Download BiRefNet lite", exact: true }).click();
     await page.locator("li", { hasText: "BiRefNet lite" }).getByText("Starting…").waitFor();
+    assert.equal(await page.evaluate(() => globalThis.__prep.unbounded), true);
     await page.getByRole("button", { name: "Cancel BiRefNet lite", exact: true }).click();
-    await note(page, "Stopped waiting. The model may finish preparing in the background.");
+    await note(page, "Stopped waiting. Any finished model files stay on this device.");
     assert.deepEqual(await calls(page), [{ id: "birefnet", aborted: true }]);
     await enabled(page, "Download BiRefNet lite");
   } finally {
@@ -167,7 +169,7 @@ test("a stray tick from a cancelled wait cannot move the same row's new wait", a
     await page.getByRole("button", { name: "Download BiRefNet lite", exact: true }).click();
     await row.getByText("Starting…").waitFor();
     await page.getByRole("button", { name: "Cancel BiRefNet lite", exact: true }).click();
-    await note(page, "Stopped waiting. The model may finish preparing in the background.");
+    await note(page, "Stopped waiting. Any finished model files stay on this device.");
     await page.getByRole("button", { name: "Download BiRefNet lite", exact: true }).click();
     await row.getByText("Starting…").waitFor();
     // The first wait now reports 50% and resolves: neither may reach the second wait.

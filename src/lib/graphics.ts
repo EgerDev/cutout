@@ -68,6 +68,7 @@ export function classifyGraphic(
   if (!e.uniformField) return null;
   if (e.fgSamples < 4) return null;
   if (e.concentration < 0.9) return null;
+  if (e.lightShading) return null;
   // Dark photographs can fit entirely in three coarse luma bands. Within each
   // substantial band, flat ink (including modest JPEG noise) still clusters;
   // continuous shading spreads across most of its sixteen individual tones.
@@ -109,6 +110,9 @@ function graphicEvidence(data: Uint8ClampedArray, width: number, height: number)
   let fgSamples = 0;
   const fgTones = new Uint32Array(16);
   const fineTones = new Uint32Array(256);
+  const lightField = Math.min(field.r, field.g, field.b) >= 224;
+  const softTones = new Uint8Array(256);
+  let softSamples = 0;
   const near = 36 * 36;
   const step = Math.max(1, Math.floor(Math.min(width, height) / 48));
   for (let y = 0; y < height; y += step) {
@@ -125,8 +129,13 @@ function graphicEvidence(data: Uint8ClampedArray, width: number, height: number)
       const dr = r - field.r;
       const dg = g - field.g;
       const db = b - field.b;
-      if (dr * dr + dg * dg + db * db <= near) {
+      const distance = dr * dr + dg * dg + db * db;
+      if (distance <= near) {
         fieldHits += 1;
+        if (lightField && distance > 100) {
+          softSamples += 1;
+          softTones[Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b)] = 1;
+        }
       } else {
         fgSamples += 1;
         const chroma = Math.max(r, g, b) - Math.min(r, g, b);
@@ -144,6 +153,9 @@ function graphicEvidence(data: Uint8ClampedArray, width: number, height: number)
     uniformField: fieldFrac >= 0.28 && field.coverage >= 0.4 && field.std <= 14,
     fgSamples,
     concentration: tonalConcentration(fgTones, fgSamples),
+    // White-on-white objects can carry visible shading inside the background tolerance.
+    lightShading:
+      softSamples >= samples * 0.012 && softTones.reduce((count, tone) => count + tone, 0) >= 8,
     shaded: chromaticFrac <= 0.1 && hasContinuousTonalShading(fineTones, fgSamples),
     unique,
     chromaticFrac,

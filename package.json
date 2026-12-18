@@ -6,10 +6,10 @@
   "sideEffects": false,
   "type": "module",
   "scripts": {
-    "dev": "vite dev --host 127.0.0.1 --port 8080",
-    "dev:lan": "vite dev --host 0.0.0.0 --port 8080",
+    "dev": "node scripts/patch-dependencies.mjs --check && vite dev --host 127.0.0.1 --port 8080",
+    "dev:lan": "node scripts/patch-dependencies.mjs --check && vite dev --host 0.0.0.0 --port 8080",
     "build": "node scripts/patch-dependencies.mjs --check && vite build",
-    "build:dev": "vite build --mode development",
+    "build:dev": "node scripts/patch-dependencies.mjs --check && vite build --mode development",
     "build:wasm": "wat2wasm src/lib/key-simd.wat -o src/lib/key-simd.wasm",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
@@ -17,6 +17,7 @@
     "test:unit": "node --test \"src/**/*.test.ts\" \"server/**/*.test.ts\" \"scripts/*.test.mjs\"",
     "test:e2e": "node --test --test-concurrency=1 \"scripts/e2e/*.test.mjs\"",
     "test:server": "node --test scripts/built-server.mjs",
+    "test:mirror": "node --test scripts/browser-model-host.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -25,7 +26,7 @@
     "postinstall": "node scripts/patch-dependencies.mjs",
     "test:ui": "node --test --test-concurrency=1 scripts/browser-workspace-qol.mjs scripts/browser-stage-lifecycle.mjs scripts/browser-stage-ui.mjs scripts/browser-preview-lifecycle.mjs scripts/browser-metadata.mjs scripts/browser-svg-safety.mjs scripts/browser-storage.mjs scripts/browser-launch-confirm.mjs scripts/browser-unsaved.mjs scripts/browser-unsupported.mjs scripts/browser-interface-recovery.mjs scripts/browser-workspace-queue.mjs scripts/browser-sheet-resize.mjs scripts/browser-model-preparation.mjs scripts/browser-removal-stop.mjs scripts/browser-export-format-keys.mjs",
     "audit:performance": "node scripts/audit-performance.mjs",
-    "test:editor": "node --test src/lib/editor/model.test.ts && node --test --test-concurrency=1 scripts/browser-editor-features.mjs scripts/browser-adjust-pipeline.mjs scripts/browser-sheet-export.mjs",
+    "test:editor": "node --test src/lib/editor/model.test.ts && node --test --test-concurrency=1 scripts/browser-editor-features.mjs scripts/browser-adjust-pipeline.mjs scripts/browser-sheet-export.mjs scripts/browser-render-geometry.mjs",
     "test:removal": "node --test src/lib/removal-budget.test.ts src/lib/removal-diagnostics.test.ts && node --test --test-concurrency=1 scripts/browser-adaptive-removal.mjs scripts/browser-engine-refinement.mjs scripts/browser-engine-cancellation.mjs scripts/browser-firefox-worker.mjs scripts/browser-owned-removal.mjs",
     "test:mobile": "node --test --test-concurrency=1 scripts/browser-mobile.mjs",
     "test:csp": "node --test scripts/browser-csp.mjs",
@@ -89,13 +90,13 @@
     "sharp": "^0.35.5",
     "onnxruntime-node": "1.30.0",
     "eslint": {
-      "minimatch": "11.0.5"
+      "minimatch": "11.0.8"
     },
     "@eslint/config-array": {
-      "minimatch": "11.0.5"
+      "minimatch": "11.0.8"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.5"
+      "minimatch": "11.0.8"
     }
   }
 }

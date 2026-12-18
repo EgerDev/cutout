@@ -154,6 +154,22 @@ test("SIMD color-key zeros the page and keeps the mark", async () => {
   assert.ok(out[(8 * width + 8) * 4 + 3]! > 200);
 });
 
+test("a fractional paper field keeps pixels outside its exact radius", async () => {
+  const field = { r: 200.6, g: 200.6, b: 200.6 };
+  const source = new Uint8ClampedArray(5 * 4).fill(201);
+  for (let index = 3; index < source.length; index += 4) source[index] = 255;
+  source[0] = source[16] = 215;
+  const expected = source.slice();
+  stripPaper(expected, 5, 1, field);
+  assert.ok(expected[3]! > 0 && expected[19]! > 0);
+  for (const simd of [true, false]) {
+    const out = source.slice();
+    (await knockModule(simd)).knockPaperWasm(out, 5, 1, field);
+    stripPaper(out, 5, 1, field);
+    assert.deepEqual(out, expected);
+  }
+});
+
 test("JS knock still keeps the mark", () => {
   const width = 24;
   const height = 24;

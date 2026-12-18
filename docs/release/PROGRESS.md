@@ -1,5 +1,7 @@
 # Verification progress
 
+The [December 2 audit remediation](AUDIT_REMEDIATION.md) records the fixes and regression checks against the later working tree.
+
 ## Public baseline · 2026-11-27, Pacific time
 
 Public HEAD and the clean test worktree matched `3b18556a3f67658849967cd1350c47859dc2b0e9`. The machine was a native Apple M4 Mac mini, 16 GiB unified memory, Node 24.22.0 and npm 11.19.1. Fresh `npm ci`, TypeScript, ESLint, patched production build and all 13 built-server tests passed. The strict unit suite passed 1,146/1,146 with zero skips using wat2wasm from wabt 1.0.37. The npm advisory service returned zero known advisories across the locked graph on this date.
@@ -30,7 +32,9 @@ One integration unit run under concurrent compilation exceeded the existing 250 
 
 The decoder rebuilt in the pinned Emscripten Docker image. Its 3,350,528-byte `csp.js` matched the vendored file, SHA-256 `c53bfb35516bee71191ef066a43cf1cfb9837417befb8189345dfef576a6b2a3`. With Swin2SR withdrawn, the mirror downloaded 12 files across three repositories (0.55 GB). A second run verified and reused all twelve. The mirror and browser profiles remain outside the candidate.
 
-In native Chrome at `fceafbc`, the file picker imported a generated two-frame 160 × 120 GIF. The finished PNG retained the red first-frame subject, discarded the blue second frame and had a fully transparent corner. The README image is a capture of the working sample comparison on the same production build.
+The following Chrome and Edge checks used `fceafbc7a0f120e0bde4e282442c5289c1a8b0c3` on the release-preparation branch. The release line incorporated the screenshot and these receipts at `af60ab0`.
+
+In native Chrome, the file picker imported a generated two-frame 160 × 120 GIF. The finished PNG retained the red first-frame subject, discarded the blue second frame and had a fully transparent corner. The README image is a capture of the working sample comparison on the same production build.
 
 Native ARM64 Edge Stable 158.0.4370.45 on macOS 27.0.1 passed a local-file import, BiRefNet Apple WebGPU removal and PNG download at `fceafbc`. Edge reported 11.28 seconds. The downloaded 1024 × 1365 image contained opaque, partial-alpha and transparent pixels. All 54 app-context requests were bodyless GETs, including six model/CDN requests. A process-wide trace also showed a browser-initiated Microsoft telemetry POST outside the application context. Its payload and the native Save dialog were outside this check. The extracted Microsoft installer matched its published digest and passed macOS signature verification.
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CutoutError } from "./errors.ts";
 import { needsRasterize, rasterizeSvgFile } from "./files.ts";
+import { pngHead, rasterHeads } from "./fixtures/raster-heads.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"><script>document.title="X"</script></svg>';
@@ -31,7 +32,7 @@ test("needsRasterize leaves raster images alone", () => {
 });
 
 test("rasterizeSvgFile returns non-SVG files untouched", async () => {
-  const png = new File([PNG_HEAD], "photo.png", { type: "image/png" });
+  const png = new File([new Uint8Array(pngHead(16, 8))], "photo.png", { type: "image/png" });
   assert.equal(await rasterizeSvgFile(png), png);
 });
 
@@ -94,23 +95,8 @@ const image = (head: number[] | string, name: string, type: string) => {
   data.set(start);
   return new File([data], name, { type });
 };
-const RASTERS: Array<[string, number[] | string, string]> = [
-  ["png", [...PNG_HEAD], "image/png"],
-  ["jpeg", [0xff, 0xd8, 0xff, 0xe0], "image/jpeg"],
-  ["gif", "GIF89a", "image/gif"],
-  ["webp", "RIFF\x10\0\0\0WEBPVP8 ", "image/webp"],
-  ["bmp", "BM", "image/bmp"],
-  ["tiff", "II*\0", "image/tiff"],
-  ["big-endian tiff", "MM\0*", "image/tiff"],
-  // An ftyp box 60 bytes long starts 00 00 00 3C: padding, then "<", to a markup check.
-  ["heic", [0, 0, 0, 0x3c, ...bytes("ftypheic")], "image/heic"],
-  ["avif", [0, 0, 0, 0x3c, ...bytes("ftypavif")], "image/avif"],
-  // Some AVIF writers lead with the generic HEIF brand and list "avif" after it.
-  ["mif1 avif", [0, 0, 0, 0x1c, ...bytes("ftypmif1\0\0\0\0mif1avifmiaf")], "image/avif"],
-  ["icon", [0, 0, 1, 0, 1, 0, 0x3c, 0x3c], "image/x-icon"],
-  ["jpeg xl", [0xff, 0x0a], "image/jxl"],
-  ["jpeg xl container", [0, 0, 0, 0x0c, ...bytes("JXL \r\n"), 0x87, 0x0a], "image/jxl"],
-];
+// Well-formed headers: the gate refuses a raster whose declared size it cannot read.
+const RASTERS: Array<[string, number[] | string, string]> = rasterHeads(16, 8);
 
 test("rasterizeSvgFile passes real images through, typed by their bytes", async () => {
   for (const [label, head, type] of RASTERS) {

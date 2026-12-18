@@ -1,6 +1,6 @@
 import { Zip, ZipPassThrough } from "fflate";
 import { uniqueNames } from "./model.ts";
-import { encodeExport } from "./export.ts";
+import { encodeExportFile } from "./export.ts";
 import type { RenderInput } from "./render.ts";
 import type { ExportFormat } from "../formats.ts";
 import { formatExtension } from "../formats.ts";
@@ -10,6 +10,7 @@ export async function createArchive(
   format: ExportFormat,
   signal: AbortSignal,
   onProgress: (done: number, total: number) => void,
+  onSizeWarning?: (index: number) => void,
 ): Promise<Blob> {
   if (!items.length) throw new Error("Select at least one ready image.");
   // Blob parts copy each chunk out of the JS heap, so the ZIP is held once, not twice.
@@ -35,10 +36,15 @@ export async function createArchive(
   try {
     for (const [index, item] of items.entries()) {
       signal.throwIfAborted();
-      const encoded = await encodeExport(
+      const encoded = await encodeExportFile(
         { ...item, settings: { ...item.settings, exportFormat: format } },
         signal,
       );
+      if (onSizeWarning && (!encoded.metTarget || encoded.reduced)) {
+        onSizeWarning(index);
+        onProgress(index + 1, items.length);
+        continue;
+      }
       if (!encoded.metTarget)
         throw new Error(`${item.name}: increase the target file size before exporting.`);
       if (totalBytes + encoded.blob.size > 200_000_000)

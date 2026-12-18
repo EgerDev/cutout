@@ -1,16 +1,15 @@
 import { bmpSize, gifSize } from "./decode-bitmap.ts";
 import { concat } from "./heif-mux.ts";
 import { CutoutError } from "./errors.ts";
+import { sniffImage } from "./formats.ts";
 
 async function guardTiffBytes(blob: Blob) {
-  const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
-  if (
-    (head[0] === 0x49 && head[1] === 0x49 && (head[2] === 42 || head[2] === 43) && head[3] === 0) ||
-    (head[0] === 0x4d && head[1] === 0x4d && head[2] === 0 && (head[3] === 42 || head[3] === 43))
-  ) {
+  const kind = sniffImage(new Uint8Array(await blob.slice(0, 12).arrayBuffer()));
+  if (kind === "tiff") {
     const { assertTiffFileSize } = await import("./tiff.ts");
     assertTiffFileSize(blob.size);
   }
+  return kind;
 }
 
 export type MetadataGroup = "camera" | "location" | "other" | "provenance";
@@ -1413,9 +1412,11 @@ function verifiedClean(lossless: { bytes: Uint8Array; mime: string } | null): Bl
  *  decoders. Never returns the input bytes unchanged when they carry metadata; throws when
  *  it cannot clean, because a "cleaned" file that still holds GPS is worse than an error. */
 export async function stripOriginalMetadata(blob: Blob): Promise<Blob> {
-  await guardTiffBytes(blob);
-  const lossless = stripLossless(new Uint8Array(await blob.arrayBuffer()));
-  if (lossless) return verifiedClean(lossless);
+  const kind = await guardTiffBytes(blob);
+  if (kind && kind !== "tiff") {
+    const lossless = stripLossless(new Uint8Array(await blob.arrayBuffer()));
+    if (lossless) return verifiedClean(lossless);
+  }
   let png: File;
   try {
     const { toProcessableFile } = await import("./files.ts");
@@ -1483,11 +1484,10 @@ async function sourceSize(blob: Blob): Promise<Size | null> {
     String.fromCharCode(...head.subarray(at, at + text.length)) === text;
   if (ascii(0, "GIF8")) return gifSize(blob);
   if (ascii(0, "BM")) return bmpSize(head);
-  if (ascii(0, "II*\0") || ascii(0, "MM\0*")) {
+  if (sniffImage(head) === "tiff") {
     // Reads the directories only (they can sit anywhere in the file); pixels stay undecoded.
-    const { tiffDimensions, assertTiffFileSize } = await import("./tiff.ts");
-    assertTiffFileSize(blob.size);
-    return tiffDimensions(await blob.arrayBuffer());
+    const { tiffDimensions } = await import("./tiff.ts");
+    return tiffDimensions(blob);
   }
   if (ascii(4, "ftyp")) return heifSize(blob);
   return null;
@@ -1557,7 +1557,10 @@ function pngHasMetadata(bytes: Uint8Array) {
   for (let offset = 8; offset + 12 <= bytes.length;) {
     const end = offset + 12 + view.getUint32(offset);
     const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
-    if (end > bytes.length || !PNG_KEEP.has(type)) return true;
+    if (end > bytes.length) return true;
+    if (type === "eXIf") {
+      if (!isOrientationOnly(bytes.subarray(offset + 8, end - 4))) return true;
+    } else if (!PNG_KEEP.has(type)) return true;
     if (type === "IEND") return end !== bytes.length;
     offset = end;
   }
@@ -1635,8 +1638,12 @@ function webpHasMetadata(bytes: Uint8Array) {
     if (offset + 8 > bytes.length) return true;
     const id = String.fromCharCode(...bytes.subarray(offset, offset + 4));
     const size = new DataView(bytes.buffer, bytes.byteOffset + offset + 4, 4).getUint32(0, true);
-    offset += 8 + size + (size % 2);
-    if (offset > bytes.length + 1 || !WEBP_KEEP.has(id)) return true;
+    const start = offset + 8;
+    offset = start + size + (size % 2);
+    if (offset > bytes.length + 1) return true;
+    if (id === "EXIF") {
+      if (!isOrientationOnly(webpExifTiff(bytes.subarray(start, start + size)))) return true;
+    } else if (!WEBP_KEEP.has(id)) return true;
   }
   return false;
 }
@@ -1669,19 +1676,25 @@ const WEBP_KEEP = new Set(["VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF", "ICCP
 function isJpegMetadataSegment(marker: number, data: Uint8Array) {
   // JFXX can embed a second JPEG, complete with EXIF/GPS. Keep only the JFIF header.
   if (marker === 0xe0) return !startsWithAscii(data, "JFIF\0");
-  if (marker === 0xe1) return !isOrientationOnly(data);
+  if (marker === 0xe1)
+    return !startsWithAscii(data, "Exif\0\0") || !isOrientationOnly(data.subarray(6));
   if (marker === 0xed || marker === 0xfe) return true;
   if (marker >= 0xe3 && marker <= 0xef) return marker !== 0xee;
   return marker === 0xe2 && !startsWithAscii(data, "ICC_PROFILE\0");
 }
 
-/** EXIF Orientation (1–8) from an APP1 payload, or 0 when absent or unreadable. */
-function exifOrientation(data: Uint8Array): number {
-  if (!startsWithAscii(data, "Exif\0\0") || data.length < 16) return 0;
-  const tiff = data.subarray(6);
+/** Some WebP encoders include the JPEG APP1 prefix before the TIFF header. */
+function webpExifTiff(data: Uint8Array) {
+  return startsWithAscii(data, "Exif\0\0") ? data.subarray(6) : data;
+}
+
+/** EXIF Orientation (1–8) from IFD0, or 0 when absent or unreadable. */
+function exifOrientation(tiff: Uint8Array): number {
+  if (tiff.length < 8) return 0;
   const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
   const little = tiff[0] === 0x49 && tiff[1] === 0x49;
   if (!little && !(tiff[0] === 0x4d && tiff[1] === 0x4d)) return 0;
+  if (view.getUint16(2, little) !== 42) return 0;
   const ifd = view.getUint32(4, little);
   if (ifd + 2 > tiff.length) return 0;
   const count = view.getUint16(ifd, little);
@@ -1689,22 +1702,16 @@ function exifOrientation(data: Uint8Array): number {
     const at = ifd + 2 + i * 12;
     if (at + 12 > tiff.length) return 0;
     if (view.getUint16(at, little) !== 0x0112) continue;
+    if (view.getUint16(at + 2, little) !== 3 || view.getUint32(at + 4, little) !== 1) return 0;
     const value = view.getUint16(at + 8, little);
     return value >= 1 && value <= 8 ? value : 0;
   }
   return 0;
 }
 
-/** APP1 payload holding only IFD0 Orientation: what a viewer needs to show a photo upright. */
+/** Little-endian TIFF with one inline SHORT and no linked directories. */
 function orientationExif(value: number): Uint8Array {
-  // "Exif\0\0", little-endian TIFF header, one IFD entry (0x0112, SHORT, 1, value), no next IFD.
   return Uint8Array.from([
-    0x45,
-    0x78,
-    0x69,
-    0x66,
-    0,
-    0,
     0x49,
     0x49,
     0x2a,
@@ -1747,6 +1754,23 @@ function startsWithAscii(data: Uint8Array, text: string) {
   return true;
 }
 
+function pngOrientationChunk(orientation: number) {
+  const payload = orientationExif(orientation);
+  const chunk = new Uint8Array(12 + payload.length);
+  const view = new DataView(chunk.buffer);
+  view.setUint32(0, payload.length);
+  chunk.set(new TextEncoder().encode("eXIf"), 4);
+  chunk.set(payload, 8);
+  // PNG CRC-32 covers the chunk type and payload.
+  let crc = -1;
+  for (const byte of chunk.subarray(4, -4)) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  view.setUint32(chunk.length - 4, ~crc);
+  return chunk;
+}
+
 export function stripPngMetadata(bytes: Uint8Array): Uint8Array {
   if (!isPngSignature(bytes)) return bytes;
 
@@ -1774,7 +1798,10 @@ export function stripPngMetadata(bytes: Uint8Array): Uint8Array {
       break;
     }
 
-    if (PNG_KEEP.has(chunkType)) {
+    if (chunkType === "eXIf") {
+      const orientation = exifOrientation(bytes.subarray(offset + 8, offset + 8 + dataLength));
+      if (orientation > 1) chunks.push(pngOrientationChunk(orientation));
+    } else if (PNG_KEEP.has(chunkType)) {
       chunks.push(bytes.subarray(offset, offset + totalChunkLength));
     }
 
@@ -1792,14 +1819,15 @@ export function stripJpegMetadata(bytes: Uint8Array): Uint8Array {
   // EXIF goes, but a phone photo stored sideways must not come back sideways.
   let orientation = 0;
   for (const { marker, start, end, data } of jpegSegments(bytes, "drop")) {
-    if (marker === 0xe1) orientation ||= exifOrientation(data);
+    if (marker === 0xe1 && startsWithAscii(data, "Exif\0\0"))
+      orientation ||= exifOrientation(data.subarray(6));
     // Walk every scan/header: inter-scan metadata must not be copied with entropy.
     if (marker !== 0xe1 && !isJpegMetadataSegment(marker, data))
       chunks.push(bytes.subarray(start, end));
   }
 
   if (orientation > 1) {
-    const payload = orientationExif(orientation);
+    const payload = concat([new TextEncoder().encode("Exif\0\0"), orientationExif(orientation)]);
     const segment = concat([Uint8Array.from([0xff, 0xe1, 0, payload.length + 2]), payload]);
     // After JFIF's APP0 when present: JFIF requires APP0 to follow SOI directly.
     const afterApp0 = chunks[1]?.[0] === 0xff && chunks[1]?.[1] === 0xe0 ? 2 : 1;
@@ -1811,7 +1839,8 @@ export function stripJpegMetadata(bytes: Uint8Array): Uint8Array {
 export function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
   if (!isWebpSignature(bytes)) return bytes;
 
-  const chunks: Array<{ id: string; data: Uint8Array }> = [];
+  const chunks: Uint8Array[] = [];
+  let orientation = 0;
   let vp8xIndex = -1;
   let offset = 12;
   const len = bytes.length;
@@ -1834,43 +1863,34 @@ export function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
 
     if (offset + totalChunkLen > len + 1) break;
 
-    if (WEBP_KEEP.has(chunkId)) {
+    if (chunkId === "EXIF") {
+      const data = bytes.subarray(offset + 8, offset + 8 + payloadLen);
+      const tiff = webpExifTiff(data);
+      const value = exifOrientation(tiff);
+      if (!orientation && value > 1) {
+        orientation = value;
+        const prefixLength = tiff.byteOffset - data.byteOffset;
+        const payload = orientationExif(value);
+        const chunk = concat([bytes.subarray(offset, offset + 8 + prefixLength), payload]);
+        new DataView(chunk.buffer).setUint32(4, prefixLength + payload.length, true);
+        chunks.push(chunk);
+      }
+    } else if (WEBP_KEEP.has(chunkId)) {
       if (chunkId === "VP8X") {
         vp8xIndex = chunks.length;
       }
-      chunks.push({
-        id: chunkId,
-        data: bytes.subarray(offset, Math.min(len, offset + totalChunkLen)),
-      });
+      chunks.push(bytes.subarray(offset, offset + totalChunkLen));
     }
     offset += totalChunkLen;
   }
 
-  if (vp8xIndex !== -1 && chunks[vp8xIndex]) {
-    const vp8xData = new Uint8Array(chunks[vp8xIndex].data);
-    vp8xData[8] = vp8xData[8] & ~0x0c; // Clear EXIF (bit 2) and XMP (bit 3) flags
-    chunks[vp8xIndex].data = vp8xData;
+  if (vp8xIndex !== -1) {
+    const vp8x = new Uint8Array(chunks[vp8xIndex]);
+    vp8x[8] = (vp8x[8] & ~0x0c) | (orientation > 1 ? 0x08 : 0); // EXIF present, XMP removed.
+    chunks[vp8xIndex] = vp8x;
   }
-
-  let payloadTotal = 4; // 'WEBP'
-  for (const chunk of chunks) {
-    payloadTotal += chunk.data.length;
-  }
-
-  const result = new Uint8Array(8 + payloadTotal);
-  result.set(bytes.subarray(0, 4), 0); // 'RIFF'
-  result[4] = payloadTotal & 0xff;
-  result[5] = (payloadTotal >> 8) & 0xff;
-  result[6] = (payloadTotal >> 16) & 0xff;
-  result[7] = (payloadTotal >> 24) & 0xff;
-  result.set(bytes.subarray(8, 12), 8); // 'WEBP'
-
-  let pos = 12;
-  for (const chunk of chunks) {
-    result.set(chunk.data, pos);
-    pos += chunk.data.length;
-  }
-
+  const result = concat([bytes.subarray(0, 12), ...chunks]);
+  new DataView(result.buffer, result.byteOffset).setUint32(4, result.length - 8, true);
   return result;
 }
 

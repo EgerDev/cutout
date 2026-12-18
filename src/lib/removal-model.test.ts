@@ -1265,7 +1265,7 @@ for (const context of ["page", "worker"] as const) {
         const original =
           file === "preprocessor_config.json" ? factories.loadProcessor : factories.loadModel;
         let loads = 0;
-        let evictions = 0;
+        const evictions: string[] = [];
         const load = async () => {
           loads++;
           if (persistent || loads === 1) throw new RemovalModelIntegrityError(file);
@@ -1275,8 +1275,8 @@ for (const context of ["page", "worker"] as const) {
         const pool = createRemovalEnginePool({
           ...factories,
           ...(file === "preprocessor_config.json" ? { loadProcessor: load } : { loadModel: load }),
-          async evictModelCache() {
-            evictions++;
+          async evictIntegrityFile(model, file) {
+            evictions.push(`${model}/${file}`);
             return false;
           }, // Private mode still gets one retry.
         });
@@ -1293,7 +1293,7 @@ for (const context of ["page", "worker"] as const) {
           );
         else await pending;
         assert.equal(loads, 2);
-        assert.equal(evictions, persistent ? 2 : 1);
+        assert.deepEqual(evictions, Array(persistent ? 2 : 1).fill(`birefnet/${file}`));
         assert.equal(uses, persistent ? 0 : 1, "no unverified engine is used");
         await pool.releaseAllIdle();
       });

@@ -445,28 +445,28 @@ test("C4 b5 control: a confident raw core erased by cleaning still takes the flo
       const result = await page.evaluate(async () => {
         const { removeBackgroundLocal } = await import("/src/lib/engine.ts?cleaned-core");
         const source = await window.__fx.smallSubjectPhoto();
-        const encode = HTMLCanvasElement.prototype.toBlob;
+        // Edge cleanup writes its matte before recovery decides which canvas to encode.
+        const put = CanvasRenderingContext2D.prototype.putImageData;
         let cleaned;
-        HTMLCanvasElement.prototype.toBlob = function (...args) {
-          if (!cleaned && this.width === 800 && this.height === 600) {
-            const data = this.getContext("2d").getImageData(0, 0, 800, 600).data;
+        CanvasRenderingContext2D.prototype.putImageData = function (image, ...args) {
+          if (!cleaned && image.width === 800 && image.height === 600) {
             cleaned = { solid: 0, visible: 0 };
-            for (let i = 3; i < data.length; i += 4) {
-              if (data[i] >= 239) cleaned.solid++;
-              if (data[i] > 16) cleaned.visible++;
+            for (let i = 3; i < image.data.length; i += 4) {
+              if (image.data[i] >= 239) cleaned.solid++;
+              if (image.data[i] > 16) cleaned.visible++;
             }
           }
-          return encode.apply(this, args);
+          return put.call(this, image, ...args);
         };
         try {
           const cut = await removeBackgroundLocal(source, { mode: "quick" });
           return { method: cut.method, cleaned };
         } finally {
-          HTMLCanvasElement.prototype.toBlob = encode;
+          CanvasRenderingContext2D.prototype.putImageData = put;
         }
       });
       assert.ok(
-        result.cleaned.visible > 0 && result.cleaned.solid < (800 * 600) / 2048,
+        result.cleaned?.visible > 0 && result.cleaned.solid < (800 * 600) / 2048,
         JSON.stringify(result),
       );
       assert.equal(result.method, "flood");

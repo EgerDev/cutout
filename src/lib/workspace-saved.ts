@@ -1,5 +1,5 @@
 import type { WorkspaceState } from "./workspace-types.ts";
-import { localWorkspaceGeneration, onLocalWorkspaceDeleted } from "./editor/session-events.ts";
+import { localWorkspaceGeneration, onLocalWorkspaceChanged } from "./editor/session-events.ts";
 
 const saved = new WeakMap<Blob, unknown>();
 let localSaved = new WeakMap<Blob, unknown>();
@@ -8,7 +8,7 @@ const changed = () => {
   for (const listener of listeners) listener();
 };
 
-onLocalWorkspaceDeleted(() => {
+onLocalWorkspaceChanged(() => {
   localSaved = new WeakMap();
   changed();
 });
@@ -42,9 +42,9 @@ export function onSavedChange(listener: () => void) {
 }
 
 export function hasUnsavedWork(state: Pick<WorkspaceState, "items" | "settings">) {
+  localWorkspaceGeneration();
   return state.items.some(
     (item) =>
-      item.status === "done" &&
       item.resultBlob !== null &&
       !(
         (saved.has(item.resultBlob) && saved.get(item.resultBlob) === state.settings[item.id]) ||

@@ -20,7 +20,7 @@ and remaining release decisions. No version has been released yet.
   shadows, framing presets, 40-step history. Enhance (Swin2SR 2× and 4×) is withdrawn while
   the licence of its converted models is unconfirmed (see `docs/provenance.md`).
 - Opens PNG, JPEG, WebP, AVIF, GIF (first frame), BMP, HEIC/HEIF, TIFF, SVG, PDF (embedded image), DXF,
-  DWG and SketchUp (embedded preview). TIFF files are limited to 50 MB.
+  DWG and SketchUp (embedded preview). TIFF files are limited to 50 MiB (52,428,800 bytes).
 - Exports PNG, JPEG and BMP, plus WebP, AVIF and HEIC where the browser can encode them. SVG for
   flat art; ZIP batches, contact sheets and sprite sheets. Optional removal of metadata.
 - Optional saved workspace in the browser.
@@ -145,14 +145,14 @@ Other tools can start Cutout with query parameters:
 https://<your-site>/?src=https://example.com/photo.jpg&preset=amazon&format=webp&bg=white&download=1&name=product.webp
 ```
 
-| Parameter  | Values                                                                                                                                             |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src`      | Image to load. Must be `https`, a raster image (SVG is refused) and at most 50 MB, from the same site or a host that allows cross-origin requests. |
-| `preset`   | `original`, `trim`, `square`, `portrait`, `landscape`, `story`, `passport`, `product`, `profile`, `asset`, `amazon`, `etsy`, `ebay`                |
-| `format`   | `png`, `webp`, `avif`, `heic`, `jpeg` (or `jpg`), `bmp`                                                                                            |
-| `bg`       | `transparent`, `blur`, `white`, `black`, or a hex colour such as `%23ffcc00`                                                                       |
-| `download` | `1` saves the result as soon as it is ready                                                                                                        |
-| `name`     | File name for the download                                                                                                                         |
+| Parameter  | Values                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src`      | Direct HTTPS link to a raster image up to 50 MB (50,000,000 bytes). Other hosts must allow cross-origin requests. Redirects and SVG are refused. |
+| `preset`   | `original`, `trim`, `square`, `portrait`, `landscape`, `story`, `passport`, `product`, `profile`, `asset`, `amazon`, `etsy`, `ebay`              |
+| `format`   | `png`, `webp`, `avif`, `heic`, `jpeg` (or `jpg`), `bmp`                                                                                          |
+| `bg`       | `transparent`, `blur`, `white`, `black` (near-black `#111111`), or a hex colour such as `%23000000` for pure black                               |
+| `download` | `1` saves the result as soon as it is ready                                                                                                      |
+| `name`     | File name for the download                                                                                                                       |
 
 When `src` points to another site, or `download` is set, Cutout shows the host and asks the
 user before it fetches anything or downloads a model.

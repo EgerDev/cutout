@@ -6,7 +6,7 @@ import { deleteSavedWorkspace } from "../../lib/editor/session.ts";
 import { defaults } from "../../lib/editor/model.ts";
 import {
   localWorkspaceGeneration,
-  onLocalWorkspaceDeleted,
+  onLocalWorkspaceChanged,
 } from "../../lib/editor/session-events.ts";
 
 // Exercise the real hook/subscription and native-request handler. Only React's effect
@@ -121,7 +121,7 @@ test("saved provenance follows authoritative deletion, async lifetime and the ex
       markSaved(blob, settings, localWorkspaceGeneration());
       assert.equal(warns(), false);
       let notifications = 0;
-      const remove = onLocalWorkspaceDeleted(() => notifications++);
+      const remove = onLocalWorkspaceChanged(() => notifications++);
       const generation = localWorkspaceGeneration();
       const { observed } = await begin();
       request.onblocked?.();
@@ -184,7 +184,7 @@ test("saved provenance follows authoritative deletion, async lifetime and the ex
     },
   );
   await t.test(
-    "the saved flash is not export provenance; unfinished items remain outside the warning scope",
+    "the saved flash is not export provenance; reprocessing still protects its previous result",
     async () => {
       result();
       set({ saved: true });
@@ -195,6 +195,8 @@ test("saved provenance follows authoritative deletion, async lifetime and the ex
       assert.equal(warns(), true);
       const { blob } = result();
       set({ items: [{ id: "a", resultBlob: blob, status: "working" }] as WorkspaceState["items"] });
+      assert.equal(warns(), true);
+      set({ items: [{ id: "a", resultBlob: null, status: "working" }] as WorkspaceState["items"] });
       assert.equal(warns(), false);
       set({ items: [{ id: "a", resultBlob: null, status: "done" }] as WorkspaceState["items"] });
       assert.equal(warns(), false);

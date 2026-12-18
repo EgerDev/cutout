@@ -37,6 +37,20 @@ test("white page with a black mark is treated as a graphic", () => {
   assert.equal(looksLikeGraphic(data, width, height), true);
 });
 
+test("continuous pale shading inside the white field tolerance routes to the model", () => {
+  const size = 96;
+  const data = new Uint8ClampedArray(size * size * 4).fill(255);
+  fillRect(data, size, 24, 24, 72, 72, [212, 212, 212]);
+  for (let x = 26; x < 70; x += 1) {
+    const shade = 235 + Math.floor(((x - 26) * 14) / 44);
+    fillRect(data, size, x, 26, x + 1, 70, [shade, shade, shade]);
+  }
+  assert.equal(classifyGraphic(data, size, size), null);
+  // The same silhouette with a single flat pale tone is still eligible for a key.
+  fillRect(data, size, 26, 26, 70, 70, [245, 245, 245]);
+  assert.equal(classifyGraphic(data, size, size), "logo");
+});
+
 test("recognizes a logo when uniform paper noise straddles RGB bucket boundaries", () => {
   // Given dark ink on near-uniform paper whose channels cross 32-level buckets.
   const size = 96;

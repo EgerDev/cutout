@@ -5,16 +5,18 @@ import {
   watchDeviceLoss,
 } from "./gpu-compat.ts";
 import { liveBitmap } from "./editor/resources.ts";
+import { currentTheme } from "./theme.ts";
 
 const GPU_UPLOAD_CAP = 2048;
 
 export const STAGE_ANISO = 4;
 export const CHECKER_CELL = 16;
-export const CHECKER_LIGHT = { a: "#e7e3d8", b: "#f6f3eb" } as const;
-export const CHECKER_DARK = { a: "#5a574c", b: "#3f3d36" } as const;
+/** Mirrors the checker tokens in styles.css: Paper (light) and Graphite (dark). */
+export const CHECKER_LIGHT = { a: "#e6e4d9", b: "#f2f0e5" } as const;
+export const CHECKER_DARK = { a: "#353432", b: "#2c2b29" } as const;
 
 export function stageThemeDark() {
-  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+  return currentTheme() === "graphite";
 }
 
 export function checkerTint(node?: Element | null) {
@@ -22,8 +24,8 @@ export function checkerTint(node?: Element | null) {
     typeof getComputedStyle === "function"
       ? getComputedStyle(node ?? document.documentElement)
       : null;
-  const a = styles?.getPropertyValue("--color-checker-a").trim() || CHECKER_LIGHT.a;
-  const b = styles?.getPropertyValue("--color-checker-b").trim() || CHECKER_LIGHT.b;
+  const a = styles?.getPropertyValue("--color-checker-a").trim() || CHECKER_DARK.a;
+  const b = styles?.getPropertyValue("--color-checker-b").trim() || CHECKER_DARK.b;
   return { a, b, ar: parseCssColor(a), br: parseCssColor(b) };
 }
 
@@ -165,6 +167,7 @@ type GpuTex = {
 type GpuBuffer = { destroy: () => void };
 
 type GpuDevice = {
+  limits?: { maxTextureDimension2D: number };
   createShaderModule: (desc: { code: string }) => unknown;
   createRenderPipeline: (desc: unknown) => { getBindGroupLayout: (i: number) => unknown };
   createBindGroup: (desc: unknown) => unknown;
@@ -350,29 +353,61 @@ function fitCanvas(canvas: HTMLCanvasElement) {
   return { width, height };
 }
 
-export function gpuTexFit(srcW: number, srcH: number, viewW: number, viewH: number) {
-  const cap = Math.min(GPU_UPLOAD_CAP, Math.max(1, viewW, viewH) * 2);
-  const scale = Math.min(1, cap / Math.max(1, srcW), cap / Math.max(1, srcH));
+function viewUploadCap(width: number, height: number) {
+  return Math.min(GPU_UPLOAD_CAP, Math.max(1, width, height) * 2);
+}
+
+function uploadedCap(cap: number, ...sources: (TexImageSource | null | undefined)[]) {
+  for (const source of sources) {
+    if (!source) continue;
+    const { width, height } = sourceSize(source);
+    if (width > cap || height > cap) return cap;
+  }
+  return GPU_UPLOAD_CAP;
+}
+
+export function gpuTexFit(
+  srcW: number,
+  srcH: number,
+  viewW: number,
+  viewH: number,
+  maxWidth = GPU_UPLOAD_CAP,
+) {
+  const cap = viewUploadCap(viewW, viewH);
+  const scale = Math.min(1, Math.min(maxWidth, cap) / Math.max(1, srcW), cap / Math.max(1, srcH));
   return {
     width: Math.max(1, Math.round(srcW * scale)),
     height: Math.max(1, Math.round(srcH * scale)),
   };
 }
 
-function fitTexSource(source: TexImageSource, viewW: number, viewH: number): TexImageSource {
+function fitTexSource(
+  source: TexImageSource,
+  viewW: number,
+  viewH: number,
+  maxWidth = GPU_UPLOAD_CAP,
+): TexImageSource {
   const { width, height } = sourceSize(source);
-  const fit = gpuTexFit(width, height, viewW, viewH);
+  const fit = gpuTexFit(width, height, viewW, viewH, maxWidth);
   if (fit.width >= width && fit.height >= height) return source;
   if (typeof document === "undefined") return source;
   const canvas = document.createElement("canvas");
   canvas.width = fit.width;
   canvas.height = fit.height;
   const ctx = canvas.getContext("2d", { alpha: true });
-  if (!ctx) return source;
+  if (!ctx) {
+    canvas.width = canvas.height = 0;
+    throw new Error("Canvas is unavailable for a stage upload.");
+  }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "medium";
-  ctx.drawImage(source as CanvasImageSource, 0, 0, fit.width, fit.height);
-  return canvas;
+  try {
+    ctx.drawImage(source as CanvasImageSource, 0, 0, fit.width, fit.height);
+    return canvas;
+  } catch (error) {
+    canvas.width = canvas.height = 0;
+    throw error;
+  }
 }
 
 /**
@@ -495,10 +530,14 @@ function uploadAtlas(
   viewW: number,
   viewH: number,
 ) {
-  const packed = packStageAtlas(result, original, viewW, viewH);
+  const tileLimit = Math.min(
+    GPU_UPLOAD_CAP,
+    Math.floor((device.limits?.maxTextureDimension2D ?? 8192) / 2),
+  );
+  const packed = packStageAtlas(result, original, viewW, viewH, tileLimit);
   if (packed) {
     try {
-      return upload(device, previous, dim, packed, fallback, viewW * 2, viewH);
+      return uploadFitted(device, previous, dim, packed, fallback);
     } catch {
       /* GPU copies below */
     } finally {
@@ -513,8 +552,8 @@ function uploadAtlas(
   // Keep the assigned atlas until every copy and submission succeeds. Scratch
   // textures and an uncommitted replacement belong to this attempt alone.
   try {
-    fittedR = fitTexSource(result, viewW, viewH);
-    fittedO = fitTexSource(original, viewW, viewH);
+    fittedR = fitTexSource(result, viewW, viewH, tileLimit);
+    fittedO = fitTexSource(original, viewW, viewH, tileLimit);
     const a = sourceSize(fittedR);
     const b = sourceSize(fittedO);
     requireMatchingTiles(a, b);
@@ -588,6 +627,9 @@ async function attachWebGpu(
   let lastResult: TexImageSource | null | undefined;
   let lastSource: TexImageSource | null | undefined;
   let lastPacked = false;
+  let packedSource: TexImageSource | null | undefined;
+  let sourceCap = 0,
+    resultCap = 0;
   const resultDim = { w: 0, h: 0 };
   const sourceDim = { w: 0, h: 0 };
   let alive = true;
@@ -611,6 +653,8 @@ async function attachWebGpu(
     lastResult = undefined;
     lastSource = undefined;
     lastPacked = false;
+    packedSource = undefined;
+    sourceCap = resultCap = 0;
     resultDim.w = 0;
     resultDim.h = 0;
     sourceDim.w = 0;
@@ -678,7 +722,8 @@ async function attachWebGpu(
     try {
       configure();
       const view = { width: canvas.width, height: canvas.height };
-      if (frame.source !== lastSource) {
+      const cap = viewUploadCap(view.width, view.height);
+      if (frame.source !== lastSource || cap > sourceCap) {
         sourceTex = upload(
           gpu.device,
           sourceTex,
@@ -688,10 +733,17 @@ async function attachWebGpu(
           view.width,
           view.height,
         );
+        sourceCap = uploadedCap(cap, frame.source);
+        lastSource = frame.source;
       }
       const split = compareReady(frame.comparing, frame.result, frame.source);
       if (split && frame.result && frame.source) {
-        if (!lastPacked || frame.result !== lastResult || frame.source !== lastSource) {
+        if (
+          !lastPacked ||
+          frame.result !== lastResult ||
+          frame.source !== packedSource ||
+          cap > resultCap
+        ) {
           resultTex = uploadAtlas(
             gpu.device,
             resultTex,
@@ -703,8 +755,10 @@ async function attachWebGpu(
             view.height,
           );
           lastPacked = true;
+          packedSource = frame.source;
+          resultCap = uploadedCap(cap, frame.result, frame.source);
         }
-      } else if (lastPacked || frame.result !== lastResult) {
+      } else if (lastPacked || frame.result !== lastResult || cap > resultCap) {
         resultTex = upload(
           gpu.device,
           resultTex,
@@ -715,9 +769,9 @@ async function attachWebGpu(
           view.height,
         );
         lastPacked = false;
+        resultCap = uploadedCap(cap, frame.result);
       }
       lastResult = frame.result;
-      lastSource = frame.source;
       if (!resultTex || !sourceTex) return false;
       const tint = checkerTint(canvas);
       const data = new Float32Array(20);
@@ -781,6 +835,7 @@ async function attachWebGpu(
       if (resultTex !== gpu.placeholder) resultTex?.destroy();
       if (sourceTex !== gpu.placeholder) sourceTex?.destroy();
     }
+    resetUploads();
     try {
       uniform.destroy();
     } catch {
@@ -851,9 +906,12 @@ function compileGl(gl: Gl, type: number, source: string) {
 function linkGl(gl: Gl, vsSrc: string, fsSrc: string) {
   const vs = compileGl(gl, gl.VERTEX_SHADER, vsSrc);
   const fs = compileGl(gl, gl.FRAGMENT_SHADER, fsSrc);
-  if (!vs || !fs) return null;
-  const program = gl.createProgram();
-  if (!program) return null;
+  const program = vs && fs ? gl.createProgram() : null;
+  if (!vs || !fs || !program) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
   gl.bindAttribLocation(program, 0, "a_pos");
@@ -875,23 +933,27 @@ function glTex(
   image: TexImageSource | null | undefined,
   viewW: number,
   viewH: number,
+  packed = false,
 ) {
   gl.activeTexture(gl.TEXTURE0 + unit);
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
   const empty = new Uint8Array(4);
-  const fitted = image ? fitTexSource(image, viewW, viewH) : null;
+  const fitted = image && !packed ? fitTexSource(image, viewW, viewH) : image;
   const width = fitted ? sourceSize(fitted).width : 1;
   const height = fitted ? sourceSize(fitted).height : 1;
-  if (dim.w !== width || dim.h !== height) {
-    if (fitted) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fitted);
-    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, empty);
-    dim.w = width;
-    dim.h = height;
-  } else if (fitted) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, fitted);
-  else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, empty);
-  dropScratch(fitted, image);
+  try {
+    if (dim.w !== width || dim.h !== height) {
+      if (fitted) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fitted);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, empty);
+      dim.w = width;
+      dim.h = height;
+    } else if (fitted) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, fitted);
+    else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, empty);
+  } finally {
+    dropScratch(fitted, image);
+  }
   const shrink = width / Math.max(1, viewW) > 1.35 || height / Math.max(1, viewH) > 1.35;
   if (shrink) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -934,6 +996,7 @@ function glTexAtlas(
   }
   gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, original);
   gl.texSubImage2D(gl.TEXTURE_2D, 0, tileW, 0, gl.RGBA, gl.UNSIGNED_BYTE, result);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
 }
 
 function bootGl(gl: Gl) {
@@ -942,7 +1005,13 @@ function bootGl(gl: Gl) {
   const buffer = gl.createBuffer();
   const resultTex = gl.createTexture();
   const sourceTex = gl.createTexture();
-  if (!buffer || !resultTex || !sourceTex) return null;
+  if (!buffer || !resultTex || !sourceTex) {
+    gl.deleteBuffer(buffer);
+    gl.deleteTexture(resultTex);
+    gl.deleteTexture(sourceTex);
+    gl.deleteProgram(program);
+    return null;
+  }
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(
     gl.ARRAY_BUFFER,
@@ -968,13 +1037,14 @@ function bootGl(gl: Gl) {
   }
   gl.uniform1i(gl.getUniformLocation(program, "u_result"), 0);
   gl.uniform1i(gl.getUniformLocation(program, "u_source"), 1);
-  return { program, resultTex, sourceTex, locs: glLocs(gl, program) };
+  return { program, buffer, resultTex, sourceTex, locs: glLocs(gl, program) };
 }
 
 function rebuildGl(session: GlSession) {
   if (session.gl.isContextLost()) return false;
   const boot = bootGl(session.gl);
   if (!boot) return false;
+  session.buffer = boot.buffer;
   session.program = boot.program;
   session.locs = boot.locs;
   session.resultTex = boot.resultTex;
@@ -982,6 +1052,7 @@ function rebuildGl(session: GlSession) {
   session.lastResult = undefined;
   session.lastSource = undefined;
   session.lastPacked = false;
+  session.sourceCap = session.resultCap = 0;
   session.resultDim = { w: 0, h: 0 };
   session.sourceDim = { w: 0, h: 0 };
   session.lastW = 0;
@@ -1001,6 +1072,9 @@ type GlLocs = {
 
 type GlSession = {
   gl: Gl;
+  handles: number;
+  listeners: AbortController;
+  buffer: WebGLBuffer;
   program: WebGLProgram;
   locs: GlLocs;
   resultTex: WebGLTexture;
@@ -1008,6 +1082,10 @@ type GlSession = {
   lastResult: TexImageSource | null | undefined;
   lastSource: TexImageSource | null | undefined;
   lastPacked: boolean;
+  packedSource?: TexImageSource | null;
+  tileLimit: number;
+  sourceCap: number;
+  resultCap: number;
   resultDim: { w: number; h: number };
   sourceDim: { w: number; h: number };
   lastW: number;
@@ -1043,29 +1121,46 @@ function paintGl(canvas: HTMLCanvasElement, session: GlSession, frame: StageGpuF
       session.lastW = width;
       session.lastH = height;
     }
-    if (frame.source !== session.lastSource) {
+    const cap = viewUploadCap(width, height);
+    if (frame.source !== session.lastSource || cap > session.sourceCap) {
       glTex(gl, 1, sourceTex, session.sourceDim, frame.source, width, height);
+      session.sourceCap = uploadedCap(cap, frame.source);
+      session.lastSource = frame.source;
     }
     const split = compareReady(frame.comparing, frame.result, frame.source);
     if (split && frame.result && frame.source) {
       if (
         !session.lastPacked ||
         frame.result !== session.lastResult ||
-        frame.source !== session.lastSource
+        frame.source !== session.packedSource ||
+        cap > session.resultCap
       ) {
-        const packed = packStageAtlas(frame.result, frame.source, width, height);
+        const packed = packStageAtlas(frame.result, frame.source, width, height, session.tileLimit);
         if (packed) {
-          glTex(gl, 0, resultTex, session.resultDim, packed, width * 2, height);
-          dropScratch(packed, null);
-        } else glTexAtlas(gl, resultTex, session.resultDim, frame.result, frame.source);
+          try {
+            glTex(gl, 0, resultTex, session.resultDim, packed, width * 2, height, true);
+          } finally {
+            dropScratch(packed, null);
+          }
+        } else {
+          const a = sourceSize(frame.result);
+          if (a.width > session.tileLimit || a.height > GPU_UPLOAD_CAP) return false;
+          glTexAtlas(gl, resultTex, session.resultDim, frame.result, frame.source);
+        }
+        session.packedSource = frame.source;
+        session.resultCap = uploadedCap(cap, frame.result, frame.source);
         session.lastPacked = true;
       }
-    } else if (session.lastPacked || frame.result !== session.lastResult) {
+    } else if (
+      session.lastPacked ||
+      frame.result !== session.lastResult ||
+      cap > session.resultCap
+    ) {
       glTex(gl, 0, resultTex, session.resultDim, frame.result, width, height);
       session.lastPacked = false;
+      session.resultCap = uploadedCap(cap, frame.result);
     }
     session.lastResult = frame.result;
-    session.lastSource = frame.source;
     gl.useProgram(program);
     const tint = checkerTint(canvas);
     gl.uniform3f(locs.checkA, tint.ar[0], tint.ar[1], tint.ar[2]);
@@ -1081,35 +1176,13 @@ function paintGl(canvas: HTMLCanvasElement, session: GlSession, frame: StageGpuF
   }
 }
 
-const glWatched = new WeakSet<HTMLCanvasElement>();
-
-function watchGlContext(canvas: HTMLCanvasElement) {
-  if (glWatched.has(canvas)) return;
-  glWatched.add(canvas);
-  canvas.addEventListener("webglcontextlost", (event) => {
-    preserveContextOnLost(event);
-    const session = glSessions.get(canvas);
-    if (session) session.alive = false;
-  });
-  canvas.addEventListener("webglcontextrestored", () => {
-    const session = glSessions.get(canvas);
-    if (session) rebuildGl(session);
-  });
-}
-
 function attachGl(canvas: HTMLCanvasElement): StageGpu | null {
   const existing = glSessions.get(canvas);
   if (existing) {
     if (existing.gl.isContextLost()) return null;
     if (!existing.alive && !rebuildGl(existing)) return null;
     existing.gl.useProgram(existing.program);
-    return {
-      kind: "webgl2",
-      paint: (frame) => paintGl(canvas, existing, frame),
-      destroy: () => {
-        existing.alive = false;
-      },
-    };
+    return glHandle(canvas, existing);
   }
   const opts = {
     alpha: false,
@@ -1124,6 +1197,9 @@ function attachGl(canvas: HTMLCanvasElement): StageGpu | null {
   if (!boot) return null;
   const session: GlSession = {
     gl,
+    handles: 0,
+    listeners: new AbortController(),
+    buffer: boot.buffer,
     program: boot.program,
     locs: boot.locs,
     resultTex: boot.resultTex,
@@ -1131,6 +1207,9 @@ function attachGl(canvas: HTMLCanvasElement): StageGpu | null {
     lastResult: undefined,
     lastSource: undefined,
     lastPacked: false,
+    sourceCap: 0,
+    resultCap: 0,
+    tileLimit: Math.min(GPU_UPLOAD_CAP, Math.floor(gl.getParameter(gl.MAX_TEXTURE_SIZE) / 2)),
     resultDim: { w: 0, h: 0 },
     sourceDim: { w: 0, h: 0 },
     lastW: 0,
@@ -1138,13 +1217,45 @@ function attachGl(canvas: HTMLCanvasElement): StageGpu | null {
     alive: true,
   };
   glSessions.set(canvas, session);
-  watchGlContext(canvas);
+  canvas.addEventListener(
+    "webglcontextlost",
+    (event) => {
+      preserveContextOnLost(event);
+      session.alive = false;
+    },
+    { signal: session.listeners.signal },
+  );
+  canvas.addEventListener(
+    "webglcontextrestored",
+    () => {
+      if (!session.alive) rebuildGl(session);
+    },
+    { signal: session.listeners.signal },
+  );
 
+  return glHandle(canvas, session);
+}
+
+function glHandle(canvas: HTMLCanvasElement, session: GlSession): StageGpu {
+  session.handles++;
+  let closed = false;
   return {
     kind: "webgl2",
-    paint: (frame) => paintGl(canvas, session, frame),
-    destroy: () => {
-      session.alive = false;
+    paint: (frame) => !closed && paintGl(canvas, session, frame),
+    destroy() {
+      if (closed) return;
+      closed = true;
+      if (--session.handles) return;
+      glSessions.delete(canvas);
+      session.listeners.abort();
+      session.lastSource = session.lastResult = session.packedSource = undefined;
+      const { gl } = session;
+      gl.deleteTexture(session.resultTex);
+      gl.deleteTexture(session.sourceTex);
+      gl.deleteBuffer(session.buffer);
+      gl.deleteProgram(session.program);
+      // React can immediately reuse a mounted canvas. Only retire detached contexts.
+      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     },
   };
 }
@@ -1156,6 +1267,7 @@ function packStageAtlas(
   source: TexImageSource | null | undefined,
   viewW = 1600,
   viewH = 900,
+  maxWidth = GPU_UPLOAD_CAP,
 ) {
   const left = asDraw(result);
   const right = asDraw(source);
@@ -1167,16 +1279,25 @@ function packStageAtlas(
     Math.max(1, a.height, b.height),
     viewW,
     viewH,
+    maxWidth,
   );
   // Tile 0 is the original, tile 1 is the cutout.
   const canvas = document.createElement("canvas");
   canvas.width = tile.width * 2;
   canvas.height = tile.height;
   const ctx = canvas.getContext("2d", { alpha: true });
-  if (!ctx) return null;
-  ctx.drawImage(right, 0, 0, tile.width, tile.height);
-  ctx.drawImage(left, tile.width, 0, tile.width, tile.height);
-  return canvas;
+  if (!ctx) {
+    canvas.width = canvas.height = 0;
+    return null;
+  }
+  try {
+    ctx.drawImage(right, 0, 0, tile.width, tile.height);
+    ctx.drawImage(left, tile.width, 0, tile.width, tile.height);
+    return canvas;
+  } catch (error) {
+    canvas.width = canvas.height = 0;
+    throw error;
+  }
 }
 
 function asDraw(source: TexImageSource | null | undefined): CanvasImageSource | null {

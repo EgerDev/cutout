@@ -1,5 +1,5 @@
 import {
-  boundFuture,
+  boundHistory,
   cycleInspect,
   defaults,
   framingPatch,
@@ -102,11 +102,13 @@ export function editorActions(
 > {
   function commit(settings: SettingsMap, key: string, coalesce = true) {
     const state = get();
-    set({
-      settings,
-      past: recordHistory(state.past, state.settings, key, Date.now(), coalesce),
-      future: [],
-    });
+    set(
+      boundHistory(
+        settings,
+        recordHistory(state.past, state.settings, key, Date.now(), coalesce),
+        [],
+      ),
+    );
   }
   return {
     changeEdit: (patch, group, id) => {
@@ -163,11 +165,7 @@ export function editorActions(
         ...s.past.slice(s.past.length - count + 1).map((entry) => entry.settings),
         s.settings,
       ];
-      set({
-        settings: target.settings,
-        past: s.past.slice(0, s.past.length - count),
-        future: boundFuture([...undone, ...s.future]),
-      });
+      set(boundHistory(target.settings, s.past.slice(0, -count), [...undone, ...s.future]));
     },
     setRemovalMode: (removalMode) => set({ removalMode }),
     toggleExcluded: (id) => {
@@ -182,21 +180,19 @@ export function editorActions(
       const s = get(),
         last = s.past.at(-1);
       if (!last) return;
-      set({
-        settings: last.settings,
-        past: s.past.slice(0, -1),
-        future: boundFuture([s.settings, ...s.future]),
-      });
+      set(boundHistory(last.settings, s.past.slice(0, -1), [s.settings, ...s.future]));
     },
     redo: () => {
       const s = get(),
         next = s.future[0];
       if (!next) return;
-      set({
-        settings: next,
-        past: recordHistory(s.past, s.settings, "redo", Date.now(), false),
-        future: s.future.slice(1),
-      });
+      set(
+        boundHistory(
+          next,
+          recordHistory(s.past, s.settings, "redo", Date.now(), false),
+          s.future.slice(1),
+        ),
+      );
     },
     toggleSelected: (id) => {
       if (!get().items.some((i) => i.id === id)) return;

@@ -11,6 +11,7 @@ import {
 } from "./model-notices.ts";
 import { CutoutError } from "./errors.ts";
 import { remainingPrepareMs, waitForIdle } from "./idle-model.ts";
+import { clearRemovalFailureRecords } from "./removal-provider.ts";
 
 export type ModelId = ModelGroup;
 
@@ -114,6 +115,7 @@ export async function clearModelCache(id: ModelId): Promise<number> {
   let removed = 0;
   for (const request of await cache.keys())
     if (model.match.test(request.url) && (await cache.delete(request))) removed += 1;
+  if (id === "birefnet") clearRemovalFailureRecords();
   return removed;
 }
 

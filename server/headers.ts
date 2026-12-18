@@ -1,8 +1,8 @@
 /**
  * Headers for every response, set here so a plain Node deployment (systemd, no Caddy)
  * sends them too. Where they are applied: vite.config.ts (dev server, and Nitro route
- * rules for static files and pages) and middleware/headers.ts (responses middleware
- * builds itself, which route rules miss when the status is not 2xx).
+ * rules for static files and pages) and plugins/headers.ts (the final response,
+ * including errors).
  *
  * Cross-origin isolation: onnxruntime-web only uses WebAssembly threads when the
  * document is crossOriginIsolated, and under COEP require-corp worker scripts need

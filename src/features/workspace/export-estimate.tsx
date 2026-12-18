@@ -3,11 +3,10 @@ import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
 import { formatHasQuality } from "@/lib/formats";
-import { encodeExport, type Encoded } from "@/lib/editor/export";
+import { encodeExportFile, type Encoded } from "@/lib/editor/export";
 import { EditSlider } from "./edit-slider";
 import { downloadBlob, resultFilename } from "@/lib/files";
 import { formatExtension } from "@/lib/formats";
-import { stripExportMetadata } from "@/lib/metadata-client";
 import { markSaved } from "./use-unsaved-guard";
 export function ExportEstimate() {
   const settings = useWorkspace(activeSettings),
@@ -41,18 +40,13 @@ export function ExportEstimate() {
     setBusy(true);
     setError("");
     try {
-      const encoded = await encodeExport(
+      const encoded = await encodeExportFile(
         { result: item.resultBlob, source: item.source, settings },
         controller.signal,
       );
-      const blob = settings.stripMetadata ? await stripExportMetadata(encoded.blob) : encoded.blob;
       if (controller.signal.aborted) return;
-      setResult({
-        ...encoded,
-        blob,
-        metTarget: settings.targetKB === null || blob.size <= settings.targetKB * 1000,
-      });
-      setUrl(URL.createObjectURL(blob));
+      setResult(encoded);
+      setUrl(URL.createObjectURL(encoded.blob));
     } catch (e) {
       if (!controller.signal.aborted)
         setError(e instanceof Error ? e.message : "Could not encode preview.");

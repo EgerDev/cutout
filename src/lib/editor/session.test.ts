@@ -12,6 +12,8 @@ import {
 import {
   deleteSavedWorkspace,
   forgetLocalData,
+  hasSavedWorkspace,
+  loadSession,
   sessionInputsChanged,
   sessionSchema,
   snapshotSession,
@@ -81,6 +83,8 @@ test("version 1 workspaces load with new editor defaults", () => {
   assert.equal(parsed.items[0]?.settings.hints.length, 0);
   assert.equal(parsed.items[0]?.settings.decontaminate, "off");
   assert.equal(parsed.items[0]?.settings.shadowKind, "contact");
+  assert.equal(parsed.removalMode, undefined);
+  assert.equal(parsed.items[0]?.disposition, undefined);
 });
 
 test("the workspace database is only opened when something was saved or is being saved", () => {
@@ -108,19 +112,47 @@ test("deleting local data removes workspace settings and retains the deletion fe
 test("autosave ignores queue progress and previews, but not saved content", () => {
   const source = new Blob(["a"]);
   const settings = { a: {} } as never;
-  const item = { id: "a", name: "a.png", source, resultBlob: null, width: 10, height: 10 };
-  const old = { items: [item], settings, activeId: "a" } as never;
-  const progress = {
-    items: [{ ...item, status: "working", preview: {} }],
-    settings,
-    activeId: "a",
+  const item = {
+    id: "a",
+    name: "a.png",
+    source,
+    resultBlob: null,
+    width: 10,
+    height: 10,
+    status: "queued",
   };
-  assert.equal(sessionInputsChanged(progress as never, old), false);
+  const old = { items: [item], settings, activeId: "a", removalMode: "auto" };
+  const progress = {
+    ...old,
+    items: [{ ...item, status: "working", preview: {} }],
+  };
+  assert.equal(sessionInputsChanged(progress as never, old as never), false);
   const result = { ...progress, items: [{ ...item, resultBlob: new Blob(["b"]) }] };
-  assert.equal(sessionInputsChanged(result as never, old), true);
-  assert.equal(sessionInputsChanged({ ...progress, settings: { a: {} } } as never, old), true);
-  assert.equal(sessionInputsChanged({ ...progress, activeId: null } as never, old), true);
-  assert.equal(sessionInputsChanged({ ...progress, items: [] } as never, old), true);
+  assert.equal(sessionInputsChanged(result as never, old as never), true);
+  assert.equal(
+    sessionInputsChanged({ ...progress, settings: { a: {} } } as never, old as never),
+    true,
+  );
+  assert.equal(sessionInputsChanged({ ...progress, activeId: null } as never, old as never), true);
+  assert.equal(sessionInputsChanged({ ...progress, items: [] } as never, old as never), true);
+  assert.equal(
+    sessionInputsChanged({ ...progress, removalMode: "maximum" } as never, old as never),
+    true,
+  );
+  assert.equal(
+    sessionInputsChanged(
+      { ...progress, items: [{ ...item, status: "error", cancelled: true }] } as never,
+      old as never,
+    ),
+    true,
+  );
+  assert.equal(
+    sessionInputsChanged(
+      { ...progress, items: [{ ...item, status: "error" }] } as never,
+      old as never,
+    ),
+    true,
+  );
 });
 
 function keyStorage(entries: Map<string, string>) {
@@ -205,12 +237,8 @@ test("deleteSavedWorkspace removes the owned and legacy failure records and the 
 // Q7 (design r9, F6): it also resets this page's in-process flag. Needs the flag from
 // removal-provider (S1 commit 1); until then the precondition below fails.
 test("deleteSavedWorkspace resets the page's in-process GPU failure flag", async (t) => {
-  const { storage, flagOnly } = fakePage(t, new Map());
-  assert.equal(
-    rememberGpuFailure("gpu-mask", storage),
-    false,
-    "a gpu-mask failure is not persisted (E10-S-01)",
-  );
+  const { flagOnly } = fakePage(t, new Map());
+  rememberGpuFailure();
   assert.equal(readGpuFailure(flagOnly), true, "precondition: the in-process flag is set");
 
   await deleteSavedWorkspace();
@@ -372,6 +400,57 @@ test("an open that succeeds after reporting blocked closes its unused connection
   assert.equal(closed, 1);
 });
 
+test("concurrent readers both settle when only the first native open receives a blocked event", async (t) => {
+  fakePage(t, new Map([["cutout.saved", "1"]]));
+  const opening: { onblocked?: () => void; onerror?: () => void } = {};
+  let opens = 0;
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    value: {
+      open() {
+        return ++opens === 1 ? opening : {};
+      },
+    },
+  });
+  const first = assert.rejects(loadSession(), /Close other Cutout tabs/);
+  const second = assert.rejects(loadSession(), /Close other Cutout tabs/);
+  await new Promise((resolve) => setImmediate(resolve));
+  opening.onblocked?.();
+  await Promise.all([first, second]);
+  assert.equal(opens, 1);
+  opening.onerror?.();
+});
+
+test("a pending delete reports a blocked upgrade even if the delete never gets its own blocked event", async (t) => {
+  fakePage(t, new Map([["cutout.saved", "1"]]));
+  const opening: { onblocked?: () => void; onerror?: () => void } = {};
+  const deletion: { onsuccess?: () => void } = {};
+  let deletes = 0;
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    value: {
+      open: () => opening,
+      deleteDatabase() {
+        deletes++;
+        return deletion;
+      },
+    },
+  });
+  const reading = assert.rejects(loadSession(), /Close other Cutout tabs/);
+  const removing = deleteSavedWorkspace();
+  const rejected = assert.rejects(removing, /Close other Cutout tabs/);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(deletes, 1);
+  opening.onblocked?.();
+  await reading;
+  await rejected;
+  await assert.rejects(deleteSavedWorkspace(), /Close other Cutout tabs/);
+  assert.equal(deletes, 1);
+  opening.onerror?.();
+  deletion.onsuccess?.();
+  assert.equal(localStorage.getItem("cutout.saved"), null);
+});
+
 test("a save queued before deletion is fenced, while an explicit save after deletion succeeds", async (t) => {
   fakePage(t, new Map());
   const generation = localWorkspaceGeneration();
@@ -385,8 +464,15 @@ test("a save queued before deletion is fenced, while an explicit save after dele
       },
       transaction() {
         writes++;
-        const transaction = { objectStore: () => ({ delete() {} }), oncomplete: () => {} };
-        queueMicrotask(() => transaction.oncomplete());
+        const keys = { result: [], onsuccess: () => {} };
+        const transaction = {
+          objectStore: () => ({ getAllKeys: () => keys, clear() {} }),
+          oncomplete: () => {},
+        };
+        queueMicrotask(() => {
+          keys.onsuccess();
+          transaction.oncomplete();
+        });
         return transaction;
       },
     },
@@ -410,7 +496,7 @@ test("a save queued before deletion is fenced, while an explicit save after dele
   const fresh = saveSession(null);
   await new Promise((resolve) => setImmediate(resolve));
   opening.onsuccess?.();
-  assert.equal(await fresh, generation + 1);
+  assert.equal(await fresh, generation + 2);
   assert.equal(writes, 1);
 });
 
@@ -514,6 +600,7 @@ test("an enhanced image saves and restores as plain pixels, with no model refere
   const restored = sessionSchema.parse(snapshotSession(state));
   const [item] = restored.items;
   assert.deepEqual(Object.keys(item!).sort(), [
+    "disposition",
     "height",
     "name",
     "result",
@@ -543,4 +630,79 @@ test("invalid editor state has a plain save failure rather than validator JSON",
       !error.message.includes("too_big"),
   );
   assert.equal(state.settings["0"].recolors.length, 25, "invalid edits are not silently discarded");
+});
+
+test("blocked local storage still discovers IndexedDB and rejects mutations without erasing a workspace", async (t) => {
+  fakePage(t, new Map());
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("Denied", "SecurityError");
+    },
+  });
+  let deletes = 0;
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    value: {
+      databases: async () => [{ name: "cutout-workspace" }],
+      deleteDatabase() {
+        deletes++;
+      },
+    },
+  });
+  assert.equal(await hasSavedWorkspace(), true);
+  await assert.rejects(saveSession(null), { name: "SecurityError" });
+  await assert.rejects(deleteSavedWorkspace(), { name: "SecurityError" });
+  assert.equal(deletes, 0);
+});
+
+test("a slider edit reuses already validated brush points", () => {
+  const state = workspaceWithBackground(new Blob());
+  let reads = 0;
+  const point = {
+    get x() {
+      reads++;
+      return 0.5;
+    },
+    y: 0.5,
+  };
+  state.settings = {
+    ...state.settings,
+    "0": { ...defaults, strokes: [{ mode: "erase", size: 0.1, points: [point] }] },
+  };
+  const before = snapshotSession(state);
+  assert.ok(reads > 0);
+  reads = 0;
+  state.settings = { ...state.settings, "0": { ...state.settings["0"], feather: 3 } };
+  const after = snapshotSession(state);
+  assert.equal(after.items[0]?.settings.strokes, before.items[0]?.settings.strokes);
+  assert.equal(after.items[0]?.settings.feather, 3);
+  assert.equal(reads, 0);
+});
+
+test("a denied receipt write preserves the previous database", async (t) => {
+  fakePage(t, new Map());
+  const existing = keyStorage(new Map([["cutout.saved", "1"]]));
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      ...existing,
+      setItem() {
+        throw new DOMException("Disabled", "QuotaExceededError");
+      },
+    },
+  });
+  let opens = 0;
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    value: {
+      open() {
+        opens++;
+      },
+    },
+  });
+  const snapshot = snapshotSession(workspaceWithBackground(new Blob()));
+  await assert.rejects(saveSession(snapshot), { name: "QuotaExceededError" });
+  assert.equal(opens, 0);
+  assert.equal(existing.getItem("cutout.saved"), "1");
 });

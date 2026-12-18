@@ -28,15 +28,15 @@ function contrast(a: string, b: string) {
 }
 
 const themes = {
-  light: tokens("@theme {"),
-  dark: tokens("@media (prefers-color-scheme: dark) {\n  :root {"),
+  graphite: tokens("@theme {"),
+  paper: tokens(':root[data-theme="paper"] {'),
 };
 
 test("body text colours reach 4.5:1 on every surface in both themes", () => {
   const failures: string[] = [];
   for (const [theme, t] of Object.entries(themes)) {
-    for (const text of ["fg", "muted", "accent"]) {
-      for (const surface of ["bg", "elevated", "subtle", "float"]) {
+    for (const text of ["fg", "muted", "accent", "danger", "ok"]) {
+      for (const surface of ["bg", "elevated", "subtle", "float", "pressed"]) {
         assert.ok(
           t[text] && t[surface],
           `${theme} is missing --color-${text} or --color-${surface}`,
@@ -45,6 +45,19 @@ test("body text colours reach 4.5:1 on every surface in both themes", () => {
         if (ratio < 4.5) failures.push(`${theme} ${text} on ${surface}: ${ratio.toFixed(3)}`);
       }
     }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("control borders and primary labels are legible in both themes", () => {
+  const failures: string[] = [];
+  for (const [theme, t] of Object.entries(themes)) {
+    for (const surface of ["bg", "elevated", "subtle"]) {
+      const ratio = contrast(t.border, t[surface]);
+      if (ratio < 3) failures.push(`${theme} border on ${surface}: ${ratio.toFixed(3)}`);
+    }
+    const label = contrast(t["accent-fg"], t.accent);
+    if (label < 4.5) failures.push(`${theme} accent-fg on accent: ${label.toFixed(3)}`);
   }
   assert.deepEqual(failures, []);
 });

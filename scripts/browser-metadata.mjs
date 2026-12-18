@@ -143,13 +143,11 @@ test("a real HEIC is saved at full size with no 'larger' notice", async () => {
 test("a HEIC the browser cannot decode saves nothing and says why", async () => {
   const page = await openWorkspace();
   try {
-    const heic = Buffer.concat([
-      Buffer.from([0, 0, 0, 24]),
-      Buffer.from("ftypheic"),
-      Buffer.from([0, 0, 0, 0]),
-      Buffer.from("mif1heic"),
-      Buffer.from("Exif\0\0GPSLatitude 37.7749 GPSLongitude -122.4194"),
-    ]);
+    const complete = await readFile(new URL("../src/lib/fixtures/tiny.heic", import.meta.url));
+    // An interrupted transfer can retain its dimensions and metadata but lose its pixel data.
+    const media = complete.indexOf("mdat");
+    assert.ok(media > complete.indexOf("ispe") && complete.indexOf("ispe") > 0);
+    const heic = complete.subarray(0, media + 4);
     await upload(page, "home.heic", "image/heic", heic);
     await page.waitForFunction(() => window.__cutoutTest.useWorkspace.getState().items.length > 0);
     let downloaded = false;

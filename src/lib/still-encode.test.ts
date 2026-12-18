@@ -73,6 +73,8 @@ test("sampleMismatch flags lost alpha and premultiplied colour, and allows codin
   assert.equal(sampleMismatch(clear, [0, 0, 0, 3]), null);
   assert.equal(sampleMismatch(textured, [90, 140, 20, 255]), null);
   assert.match(sampleMismatch(opaque, [0, 0, 0, 0]) ?? "", /alpha 0 at 10,12 .* 255/);
+  assert.match(sampleMismatch(opaque, [200, 30, 30, 219]) ?? "", /alpha 219 .* 255/);
+  assert.match(sampleMismatch(clear, [0, 0, 0, 16]) ?? "", /alpha 16 .* 0/);
   assert.match(sampleMismatch(clear, [0, 0, 0, 255]) ?? "", /alpha 255/);
   assert.match(sampleMismatch(half, [128, 128, 128, 128]) ?? "", /colour 128,128,128 at 40,12/);
   assert.match(sampleMismatch(opaque, [30, 30, 200, 255]) ?? "", /colour/);

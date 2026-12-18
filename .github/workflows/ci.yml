@@ -20,6 +20,7 @@ concurrency:
 env:
   # onnxruntime-node's install script is skipped anyway (--ignore-scripts); belt and braces.
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  CUTOUT_PINNED_BROWSER: "1"
 
 jobs:
   test:
@@ -162,7 +163,12 @@ jobs:
         run: bash scripts/linux-ci-suite.sh editor
       - run: bash scripts/linux-ci-suite.sh removal
       - run: bash scripts/linux-ci-suite.sh formats
-      - run: bash scripts/linux-ci-suite.sh advanced
+      - name: Advanced suite (all real-model integrity cases required)
+        run: |
+          MODEL_CACHE_PROFILE=$(mktemp -d "$RUNNER_TEMP/cutout-models.XXXXXX")
+          export MODEL_CACHE_PROFILE
+          trap 'rm -rf "$MODEL_CACHE_PROFILE"' EXIT
+          bash scripts/linux-ci-suite.sh advanced --real-models
       - name: UI audit suites
         run: |
           CUTOUT_BROWSER_PROFILE=$(mktemp -d "$RUNNER_TEMP/cutout-ui.XXXXXX")
@@ -178,6 +184,10 @@ jobs:
     name: model mirror build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      VITE_MODEL_HOST: https://models.example/cutout/
+      APP_URL: http://127.0.0.1:8081/
+      CUTOUT_EXPECT_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,11 +199,15 @@ jobs:
       - run: |
           npm ci --ignore-scripts --no-audit --no-fund
           node scripts/patch-dependencies.mjs
+      - run: npx playwright install --with-deps chromium
       - run: npm run build
-        env:
-          VITE_MODEL_HOST: https://models.example/
-      - name: The client bundle points at the mirror
-        run: grep -rlq "models.example" .output/public/assets
+      - name: Verify the production page and worker use the model mirror
+        run: |
+          HOST=127.0.0.1 PORT=8081 node .output/server/index.mjs &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused "${APP_URL}healthz"
+          bash scripts/linux-ci-suite.sh mirror
 
   docker:
     name: docker stack

@@ -1,17 +1,23 @@
 @import "tailwindcss";
 @import "./features/workspace/workspace-enhancements.css";
 
+/* Two themes. Graphite (dark) is the default and needs no script; Paper (light) is chosen
+   in the header and stored as `cutout:theme`, applied before first paint by the inline head script.
+   Primary actions are the ink itself, not a hue: light on Graphite, dark on Paper. */
 @theme {
-  --color-bg: #f3f1eb;
-  --color-elevated: #fffcf7;
-  --color-subtle: #ece8de;
-  --color-fg: #1c1b16;
-  --color-muted: #6a685f;
-  --color-faint: #9a978c;
-  --color-accent: #3d5a73;
-  --color-accent-fg: #f7f4ee;
-  --color-ok: #2f6f4e;
-  --color-float: #fffcf7;
+  --color-bg: #1f1e1c;
+  --color-elevated: #282725;
+  --color-subtle: #33322f;
+  --color-pressed: #3b3a38;
+  --color-fg: #f8f7f4;
+  --color-muted: #a8a6a3;
+  --color-faint: #6f6e6b;
+  --color-accent: #f3f1ec;
+  --color-accent-fg: #1f1e1c;
+  --color-ok: #8fb89a;
+  --color-danger: #f48a84;
+  --color-float: #282725;
+  --color-border: #878683;
   --color-line: color-mix(in oklab, var(--color-fg) 12%, transparent);
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -32,31 +38,42 @@
   --motion-sheet: 220ms;
   --motion-slow: 400ms;
   --shadow-float:
+    0 0 0 1px color-mix(in oklab, var(--color-fg) 10%, transparent), 0 18px 40px -24px #0000008c;
+  --shadow-dock: 0 1px 0 #0000004d, 0 18px 40px -16px #000000b3;
+  --shadow-dialog: 0 0 0 1px #ffffff0f, 0 30px 80px -30px #000000b3;
+  --color-scrim: rgb(0 0 0 / 0.55);
+  --color-checker-a: #353432;
+  --color-checker-b: #2c2b29;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+:root[data-theme="paper"] {
+  color-scheme: light;
+  --color-bg: #f3f1ec;
+  --color-elevated: #fffcf0;
+  --color-subtle: #edebe6;
+  --color-pressed: #e6e4d9;
+  --color-fg: #1f1e1c;
+  --color-muted: #5e5d58;
+  --color-faint: #8e8c86;
+  --color-accent: #1f1e1c;
+  --color-accent-fg: #f3f1ec;
+  --color-ok: #3f6b4a;
+  --color-danger: #a83232;
+  --color-float: #fffcf0;
+  --color-border: #7e7c77;
+  --color-checker-a: #e6e4d9;
+  --color-checker-b: #f2f0e5;
+  --shadow-float:
     0 0 0 1px color-mix(in oklab, var(--color-fg) 8%, transparent),
     0 1px 2px color-mix(in oklab, var(--color-fg) 6%, transparent),
     0 18px 40px -24px color-mix(in oklab, var(--color-fg) 28%, transparent);
-  --color-checker-a: #e7e3d8;
-  --color-checker-b: #f6f3eb;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #10100e;
-    --color-elevated: #1a1916;
-    --color-subtle: #22211c;
-    --color-fg: #f3f1ea;
-    --color-muted: #a3a095;
-    --color-faint: #6f6d64;
-    --color-accent: #8aa4b8;
-    --color-accent-fg: #10100e;
-    --color-ok: #8fb89a;
-    --color-float: #22211c;
-    --color-line: color-mix(in oklab, var(--color-fg) 12%, transparent);
-    --color-checker-a: #5a574c;
-    --color-checker-b: #3f3d36;
-    --shadow-float:
-      0 0 0 1px color-mix(in oklab, var(--color-fg) 10%, transparent), 0 18px 40px -24px #0000008c;
-  }
+  --shadow-dock: 0 1px 2px #1f1e1c0f, 0 18px 40px -24px #1f1e1c59;
+  --shadow-dialog: var(--shadow-float);
+  --color-scrim: color-mix(in oklab, var(--color-fg) 25%, transparent);
 }
 
 @layer base {
@@ -74,7 +91,6 @@
     font-family: var(--font-sans);
     letter-spacing: -0.011em;
     -webkit-font-smoothing: antialiased;
-    color-scheme: light dark;
     -moz-osx-font-smoothing: grayscale;
     touch-action: manipulation;
     overscroll-behavior: none;
@@ -121,18 +137,17 @@
   background-size: 18px 18px;
 }
 
+/* A subject too close to the theme's checker gets the other theme's checker. */
 .checker[data-checker="flip"],
 .stage-media[data-checker="flip"] {
-  --color-checker-a: #5a574c;
-  --color-checker-b: #3f3d36;
+  --color-checker-a: #e6e4d9;
+  --color-checker-b: #f2f0e5;
 }
 
-@media (prefers-color-scheme: dark) {
-  .checker[data-checker="flip"],
-  .stage-media[data-checker="flip"] {
-    --color-checker-a: #e7e3d8;
-    --color-checker-b: #f6f3eb;
-  }
+:root[data-theme="paper"] .checker[data-checker="flip"],
+:root[data-theme="paper"] .stage-media[data-checker="flip"] {
+  --color-checker-a: #353432;
+  --color-checker-b: #2c2b29;
 }
 
 .idle-headline {
@@ -166,7 +181,7 @@
   height: 32px;
   border-radius: var(--radius-sm);
   object-fit: cover;
-  outline: 1px solid oklch(0 0 0 / 0.1);
+  outline: 1px solid oklch(1 0 0 / 0.1);
   outline-offset: -1px;
   transition: scale var(--motion-quick) var(--ease-out);
 }
@@ -177,10 +192,8 @@
   }
 }
 
-@media (prefers-color-scheme: dark) {
-  .idle-sample-thumb {
-    outline-color: oklch(1 0 0 / 0.1);
-  }
+:root[data-theme="paper"] .idle-sample-thumb {
+  outline-color: oklch(0 0 0 / 0.1);
 }
 
 @keyframes idle-in {
@@ -600,11 +613,37 @@ canvas.stage-photo {
   letter-spacing: -0.01em;
 }
 
+.doc-header-end {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-end: -0.625rem;
+}
+
 .doc-nav {
   display: flex;
   flex-wrap: wrap;
-  margin-inline-end: -0.625rem;
   font-size: 14px;
+}
+
+/* The theme switch: the new icon settles in place, so the change reads as caused by the
+   press. Theme changes are rare, so this is the one place the swap animates. */
+.theme-toggle-icon {
+  display: inline-flex;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .theme-toggle-icon {
+    animation: theme-icon-in var(--motion-quick) var(--ease-out);
+  }
+}
+
+@keyframes theme-icon-in {
+  from {
+    opacity: 0;
+    transform: rotate(-30deg) scale(0.8);
+    filter: blur(2px);
+  }
 }
 
 .doc-nav-link,
@@ -1058,7 +1097,8 @@ canvas.stage-photo {
 
 @media (hover: hover) and (pointer: fine) {
   .idle-link:hover:not(:disabled) {
-    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
 }
 
@@ -1286,9 +1326,13 @@ canvas.stage-photo {
 }
 
 @media (prefers-contrast: more) {
-  :root {
+  /* Both selectors: Paper's own block outranks a bare :root. */
+  :root,
+  :root[data-theme="paper"] {
     --color-line: color-mix(in oklab, var(--color-fg) 32%, transparent);
     --shadow-float: 0 0 0 1.5px color-mix(in oklab, var(--color-fg) 45%, transparent);
+    --shadow-dialog: var(--shadow-float);
+    --shadow-dock: none;
   }
 
   .toolbar-dock,
@@ -1414,6 +1458,71 @@ canvas.stage-photo {
   .swatch:focus-visible .swatch-face,
   .swatch-face:focus-within {
     outline-color: CanvasText;
+  }
+
+  /* A pressed mode tile's name, hint and key: the system's backplate would paint them out. */
+  .mode-tile[aria-pressed="true"] .mode-tile-text,
+  .mode-tile[aria-pressed="true"] .mode-tile-key {
+    forced-color-adjust: none;
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+
+  /* Show original: the switch draws its own state in system colours. */
+  .editor-dialog .original-toggle[aria-pressed="true"] {
+    background-color: Canvas;
+    color: CanvasText;
+  }
+
+  .original-switch {
+    forced-color-adjust: none;
+    background-color: Canvas;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  .original-switch::after {
+    background-color: CanvasText;
+  }
+
+  .original-toggle[aria-pressed="true"] .original-switch {
+    background-color: Highlight;
+    box-shadow: none;
+  }
+
+  .original-toggle[aria-pressed="true"] .original-switch::after {
+    background-color: HighlightText;
+  }
+
+  /* The brush sliders go back to the system's own, which forced colours paint correctly. */
+  .brush-range {
+    -webkit-appearance: auto;
+    appearance: auto;
+  }
+
+  /* Brush presets: the dot and dab are the content, drawn in the system's text colours. */
+  .brush-chip {
+    --color-fg: CanvasText;
+  }
+
+  .editor-dialog .brush-chip[aria-pressed="true"] {
+    --color-fg: HighlightText;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+
+  .size-dot,
+  .edge-dab,
+  .brush-chip[aria-pressed="true"] > span {
+    forced-color-adjust: none;
+  }
+
+  .piece-bar > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .piece-bar > .is-removed {
+    background: repeating-linear-gradient(135deg, CanvasText 0 2px, transparent 2px 4px);
   }
 
   /* Progress: the track as an outline, the fill in the selection colour. */

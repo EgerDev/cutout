@@ -3,7 +3,13 @@ import { bitmapFromBlob, declaresTooMuch } from "./decode-bitmap.ts";
 import { CutoutError } from "./errors.ts";
 import { PROCESS_PIXEL_BUDGET, PROCESS_SIDE_LIMIT } from "./limits.ts";
 import { sniffImage } from "./formats.ts";
-import { assertTiffFileSize, assertTiffWithinBudget, pageDimensions } from "./tiff.ts";
+import {
+  assertTiffFileSize,
+  assertTiffStructure,
+  assertTiffWithinBudget,
+  pageDimensions,
+  tiffDimensions,
+} from "./tiff.ts";
 import UTIF from "utif2";
 
 const EDGE = 1600;
@@ -17,6 +23,7 @@ addEventListener(
       id: number;
       file?: Blob;
       type: string;
+      operation?: "dxf";
       maxEdge?: number;
       maxPixels?: number;
       maxSide?: number;
@@ -35,17 +42,31 @@ function looksLikeTiff(file: Blob | undefined, type: string | undefined) {
 async function decodeTiff(blob: Blob, maxPixels: number, maxSide: number): Promise<ImageBitmap> {
   assertTiffFileSize(blob.size);
   const buffer = await blob.arrayBuffer();
-  const ifds = UTIF.decode(buffer);
+  const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
+  // UTIF reads classic TIFF only. Anything else (BigTIFF, or a .tif that is not a TIFF) is a
+  // plain failure, so a hinted file can still reach the browser's decoder through the gate.
+  if (!["II*\0", "MM\0*"].includes(String.fromCharCode(...head))) throw new Error("decode");
+  // UTIF follows every directory pointer and copies every value without limits: walk the
+  // structure first. The first page's own size is budgeted before UTIF touches the file.
+  assertTiffStructure(buffer);
+  const limits = { pixels: maxPixels, side: maxSide };
+  const first = await tiffDimensions(buffer);
+  assertTiffWithinBudget(first, maxPixels);
+  if (first && declaresTooMuch(first, limits)) throw tooLarge();
+  // MakerNotes off: UTIF parses them recursively, and only RAW decoding needs them.
+  const ifds = (
+    UTIF.decode as unknown as (
+      b: ArrayBuffer,
+      prm: { parseMN: boolean; debug: boolean },
+    ) => UTIF.IFD[]
+  )(buffer, { parseMN: false, debug: false });
   const page = ifds[0];
   if (!page) throw new Error("decode");
-  // The pixel budget is checked on the declared size, before decodeImage allocates it.
+  // The pixel budget is checked on the declared size, before decodeImage allocates it. UTIF
+  // skips a directory it cannot read, so its first page may not be IFD0: check it as well.
   const size = pageDimensions(page);
   assertTiffWithinBudget(size, maxPixels);
-  if (size && declaresTooMuch(size, { pixels: maxPixels, side: maxSide }))
-    throw new CutoutError(
-      "memory",
-      "This image is too large for this device. Try a smaller photo.",
-    );
+  if (size && declaresTooMuch(size, limits)) throw tooLarge();
   // UTIF's runtime signature also takes the IFD list for Exif sub-chains.
   (
     UTIF as unknown as { decodeImage: (b: ArrayBuffer, i: typeof page, s: typeof ifds) => void }
@@ -68,6 +89,9 @@ async function decodeTiff(blob: Blob, maxPixels: number, maxSide: number): Promi
   const orientation = Array.isArray(orientationTag) ? orientationTag[0] : 1;
   return orientTiff(bitmap, typeof orientation === "number" ? orientation : 1);
 }
+
+const tooLarge = () =>
+  new CutoutError("memory", "This image is too large for this device. Try a smaller photo.");
 
 async function orientTiff(source: ImageBitmap, orientation: number) {
   const w = source.width;
@@ -117,6 +141,7 @@ async function decode({
   id,
   file,
   type,
+  operation,
   maxEdge,
   // A sender that omits the budget still gets the desktop one, never none.
   maxPixels = PROCESS_PIXEL_BUDGET,
@@ -125,6 +150,7 @@ async function decode({
   id: number;
   file?: Blob;
   type: string;
+  operation?: "dxf";
   maxEdge?: number;
   maxPixels?: number;
   maxSide?: number;
@@ -134,6 +160,23 @@ async function decode({
     const blob = file ?? null;
     if (!blob) {
       postMessage({ id, error: "decode" });
+      return;
+    }
+    if (operation === "dxf") {
+      const { parseDxf, rasterizeDxf, CAD_MAX_DXF_BYTES } = await import("./cad.ts");
+      if (!(blob instanceof File) || blob.size > CAD_MAX_DXF_BYTES)
+        throw new CutoutError(
+          "drawing",
+          "This DXF cannot be opened. Export a PNG or PDF from CAD.",
+        );
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (
+        typeof OffscreenCanvas === "undefined" ||
+        !OffscreenCanvas.prototype.convertToBlob ||
+        !new OffscreenCanvas(1, 1).getContext("2d")
+      )
+        postMessage({ id, geometry: parseDxf(bytes) });
+      else postMessage({ id, raster: await rasterizeDxf(bytes, blob.name) });
       return;
     }
     // The page's budget, so a size declared far over it is refused before the decode.

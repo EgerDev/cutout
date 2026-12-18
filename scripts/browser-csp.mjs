@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { webkit } from "playwright";
 import { launchFirefox } from "./firefox.mjs";
-import { launchChrome } from "./chrome.mjs";
+import { launchChrome, tolerantTest } from "./chrome.mjs";
 import { appCandidates } from "./app-url.mjs";
 import { requireCutout } from "./require-server.mjs";
+import { expectConfirm, waitForCutout } from "./e2e/cutout-result.mjs";
 import { ENHANCE_OFFERED, ENHANCE_WITHDRAWN_MESSAGE } from "../src/lib/model-notices.ts";
 
 /**
  * The enforced Content-Security-Policy must not break the product: every page, a
  * sample removal, a HEIC decode (heic-to's blob: worker), enhance ×2 and depth-aware
- * blur run with zero `securitypolicyviolation` events, in Chromium and Firefox. While
+ * blur run with zero `securitypolicyviolation` events. While
  * Swin2SR is withdrawn (model-notices.ts), the enhance stage instead proves that a direct
  * enhance call refuses and that no page, worker or stage ever requests a Swin2SR file.
  * Needs a production build (dev sends no CSP): `npm run build && npm start`, then
@@ -22,12 +24,39 @@ import { ENHANCE_OFFERED, ENHANCE_WITHDRAWN_MESSAGE } from "../src/lib/model-not
 const url = await requireCutout(appCandidates("http://127.0.0.1:8081/"));
 const at = (path) => new URL(path, url).href;
 const MODEL_WAIT = 15 * 60_000;
+const browserTest = tolerantTest(test, (name) => name.startsWith("WebKit:"));
+
+function modelResponse(response, path) {
+  if (!response.ok()) return false;
+  let request = response.request();
+  while (request) {
+    if (path.test(new URL(request.url()).pathname)) return true;
+    request = request.redirectedFrom();
+  }
+  return false;
+}
+
+const hasGpuAdapter = async () => {
+  for (const options of [
+    { powerPreference: "high-performance" },
+    { powerPreference: "low-power" },
+    undefined,
+  ]) {
+    try {
+      if (await navigator.gpu?.requestAdapter(options)) return true;
+    } catch {
+      // Try the next preference, just as removal does.
+    }
+  }
+  return false;
+};
 
 for (const [name, launch] of [
   ["Chromium", () => launchChrome({ bypassCSP: false })],
   ["Firefox", () => launchFirefox()],
+  ["WebKit", () => webkit.launch()],
 ]) {
-  test(
+  browserTest(
     `${name}: pages and every model feature run without a CSP violation`,
     { timeout: 60 * 60_000 },
     async (t) => {
@@ -45,7 +74,8 @@ for (const [name, launch] of [
         const unexpectedDialogs = [];
         // A fresh context has empty caches, so each model family's first load must be a
         // real .onnx response — count them instead of trusting a settled state alone.
-        const fetched = { removal: 0, enhance: 0 };
+        const fetched = { removal: 0, enhance: 0, depth: 0 };
+        const adapters = new WeakMap();
         /** Every Swin2SR request any page or worker makes, answered or not. */
         const swinRequests = [];
         const record = (source) => (message) => {
@@ -56,6 +86,11 @@ for (const [name, launch] of [
         const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
         context.on("request", (request) => {
           if (/swin2sr/i.test(request.url())) swinRequests.push(request.url());
+        });
+        context.on("response", (response) => {
+          if (modelResponse(response, /(?:birefnet|isnet)[^?]*\.onnx$/i)) fetched.removal++;
+          if (modelResponse(response, /swin2sr[^?]*\.onnx$/i)) fetched.enhance++;
+          if (modelResponse(response, /depth-anything.*\.onnx$/i)) fetched.depth++;
         });
         // Bound event/locator waits. Evaluate still awaits returned promises without
         // this deadline, so Enhance below is scheduled before a bounded state wait.
@@ -73,6 +108,11 @@ for (const [name, launch] of [
           page.on("pageerror", (error) => errors.push(error.message));
           // Worker violations fire in the worker's own scope, which init scripts never reach.
           page.on("worker", (worker) => {
+            if (/removal-worker/.test(worker.url()) && !adapters.has(page))
+              adapters.set(
+                page,
+                worker.evaluate(hasGpuAdapter).catch(() => null),
+              );
             worker.on("console", record(`worker ${worker.url()}`));
             worker
               .evaluate(() =>
@@ -82,26 +122,9 @@ for (const [name, launch] of [
               )
               .catch(() => {});
           });
-          page.on("response", (response) => {
-            const { pathname } = new URL(response.url());
-            if (/(?:birefnet|isnet)[^?]*\.onnx$/i.test(pathname)) fetched.removal += 1;
-            else if (/swin2sr[^?]*\.onnx$/i.test(pathname)) fetched.enhance += 1;
-          });
           return page;
         };
-        /** The active item is `name`, decoded and cut out. */
-        const done = (page, name) =>
-          page.waitForFunction(
-            (n) => {
-              const s = window.__cutoutTest.useWorkspace.getState();
-              if (s.errorMessage) throw new Error(s.errorMessage);
-              const item = s.items.find((i) => i.id === s.activeId);
-              if (item?.status === "error") throw new Error(item.error);
-              return item?.name === n && item.status === "done" && item.width > 0;
-            },
-            name,
-            { timeout: MODEL_WAIT, polling: 500 },
-          );
+        const done = (page, name) => waitForCutout(page, name, null, MODEL_WAIT);
         /** What the store recorded for the stage's active item (provider/device evidence). */
         const readProviders = (page) =>
           page.evaluate(() => {
@@ -119,7 +142,7 @@ for (const [name, launch] of [
             unexpectedDialogs.push(`${dialog.type()}: ${dialog.message()}`);
             dialog.dismiss().catch(() => {});
           });
-        const providerMap = {};
+        const providerMap = { browser: name, version: browser.version() };
 
         // Stage A: enforcement probe, every page, a real removal, the HEIC decode.
         let page = await freshPage();
@@ -162,22 +185,55 @@ for (const [name, launch] of [
         assert.ok(await page.evaluate(() => crossOriginIsolated), "cross-origin isolated");
 
         await page.getByText("Try a sample").click();
-        await done(page, "sample.jpg");
+        const sample = await done(page, "sample.jpg");
+        const adapter = adapters.has(page)
+          ? await adapters.get(page)
+          : await page.evaluate(hasGpuAdapter);
+        assert.equal(sample.method, "model");
+        assert.match(sample.model, /^(birefnet|isnet)$/);
+        assert.match(sample.provider, /^(webgpu|wasm)$/);
+        if (adapter !== null) {
+          assert.equal(
+            sample.provider,
+            adapter ? "webgpu" : "wasm",
+            "sample uses the available inference provider",
+          );
+        }
+        const alpha = await page.evaluate(async () => {
+          const state = window.__cutoutTest.useWorkspace.getState();
+          const item = state.items.find((entry) => entry.id === state.activeId);
+          const bitmap = await createImageBitmap(item.resultBlob);
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          let clear = 0,
+            opaque = 0;
+          for (let i = 3; i < data.length; i += 4) {
+            if (data[i] <= 16) clear++;
+            if (data[i] >= 239) opaque++;
+          }
+          return { clear: (clear * 4) / data.length, opaque: (opaque * 4) / data.length };
+        });
+        providerMap.sample = { ...sample, adapter, ...alpha };
+        assert.ok(
+          alpha.clear > 0.05 && alpha.opaque > 0.05,
+          `sample has a subject and removed background: ${JSON.stringify(alpha)}`,
+        );
 
         // Opening a file replaces the sample; Chromium and Firefox decode HEIC with heic-to.
         const heic = await readFile(new URL("./fixtures/sample.heic", import.meta.url));
-        const replacement = page
-          .waitForEvent("dialog", { timeout: 30_000 })
-          .then(async (dialog) => {
-            assert.equal(dialog.type(), "confirm");
-            assert.match(dialog.message(), /Replace the open images/);
-            await dialog.accept();
-          });
-        await page
-          .locator('input[type="file"][aria-label="Choose files"]')
-          .setInputFiles({ name: "sample.heic", mimeType: "image/heic", buffer: heic });
-        await replacement;
-        await done(page, "sample.heic");
+        await Promise.all([
+          expectConfirm(page, /^Replace the open images\?/),
+          page
+            .getByLabel("Choose files", { exact: true })
+            .setInputFiles({ name: "sample.heic", mimeType: "image/heic", buffer: heic }),
+        ]);
+        const replaced = await waitForCutout(page, "sample.heic", sample.id, MODEL_WAIT);
+        assert.equal(replaced.count, 1);
         assert.ok(fetched.removal > 0, "no BiRefNet/ISNet .onnx response was seen");
         providerMap.A = await readProviders(page);
         await page.close();
@@ -258,29 +314,57 @@ for (const [name, launch] of [
         });
         await done(page, "csp-control.png");
 
-        const depthModel = page.waitForResponse((r) => /depth-anything.*\.onnx/.test(r.url()), {
-          timeout: MODEL_WAIT,
-        });
-        await page.evaluate(() =>
-          window.__cutoutTest.useWorkspace
-            .getState()
-            .changeEdit({ background: { type: "blur" }, blurDepth: true }),
-        );
-        await depthModel;
-        await page.waitForFunction(
-          () => !window.__cutoutTest.useWorkspace.getState().previewBusy,
-          null,
-          {
-            timeout: MODEL_WAIT,
-            polling: 500,
-          },
-        );
+        const changeBlur = (patch) =>
+          page.evaluate((patch) => {
+            const store = window.__cutoutTest.useWorkspace;
+            window.cspPreviousPreview = store.getState().previewBitmap;
+            store.getState().changeEdit(patch);
+          }, patch);
+        const waitForPreview = () =>
+          page.waitForFunction(
+            () => {
+              const s = window.__cutoutTest.useWorkspace.getState();
+              if (s.errorMessage) throw new Error(s.errorMessage);
+              return (
+                !s.previewBusy && s.previewBitmap && s.previewBitmap !== window.cspPreviousPreview
+              );
+            },
+            null,
+            { timeout: MODEL_WAIT, polling: 500 },
+          );
+        // A 28px blur averages almost the entire 32px control into one colour.
+        await changeBlur({ background: { type: "blur" }, blurAmount: 6 });
+        await waitForPreview();
+        const previewPixels = () => {
+          const { previewBitmap } = window.__cutoutTest.useWorkspace.getState();
+          const canvas = document.createElement("canvas");
+          canvas.width = previewBitmap.width;
+          canvas.height = previewBitmap.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(previewBitmap, 0, 0);
+          return Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+        };
+        const plain = await page.evaluate(previewPixels);
+        await changeBlur({ blurDepth: true });
+        await waitForPreview();
+        assert.ok(fetched.depth > 0, "no successful Depth Anything weight response was seen");
+        const depth = await page.evaluate(previewPixels);
+        assert.equal(plain.length, 32 * 32 * 4);
+        assert.equal(depth.length, plain.length);
+        let changedPixels = 0;
+        for (let p = 0; p < 32 * 32; p++) {
+          const x = p % 32,
+            y = Math.floor(p / 32);
+          if (x >= 8 && x < 24 && y >= 8 && y < 24) continue;
+          if (Math.abs(depth[p * 4] - plain[p * 4]) >= 3) changedPixels++;
+        }
+        assert.ok(changedPixels >= 8, `depth-aware blur changed ${changedPixels} control pixels`);
 
         assert.equal(await page.getByLabel("Describe what to find").count(), 0);
-        providerMap.C = await readProviders(page);
+        providerMap.C = { ...(await readProviders(page)), changedPixels };
         await page.close();
 
-        t.diagnostic(JSON.stringify({ browser: name, ...providerMap, fetched, swinRequests }));
+        t.diagnostic(JSON.stringify({ ...providerMap, fetched, swinRequests }));
         if (!ENHANCE_OFFERED) assert.deepEqual(swinRequests, [], "a withdrawn model was requested");
         assert.deepEqual(unexpectedDialogs, [], "no unexpected dialogs");
         assert.deepEqual(errors, [], "no uncaught page errors");

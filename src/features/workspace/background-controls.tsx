@@ -12,6 +12,7 @@ export function BackgroundControls() {
   const background = useWorkspace((s) => activeSettings(s).background);
   const customColor = useWorkspace((s) => activeSettings(s).customColor);
   const backgroundImageUrl = useWorkspace((s) => activeSettings(s).backgroundImageUrl);
+  const hasBackgroundBlob = useWorkspace((s) => Boolean(activeSettings(s).backgroundBlob));
   const onBackground = (value: BackgroundMode) => useWorkspace.getState().setBackground(value);
   const colorActive =
     background.type === "color" && background.color !== "#ffffff" && background.color !== "#111111";
@@ -115,6 +116,12 @@ export function BackgroundControls() {
           <span className="swatch-label">Image</span>
         </label>
       </div>
+      {!backgroundImageUrl &&
+      (hasBackgroundBlob || (background.type === "image" && background.url === null)) ? (
+        <p className="edit-note">
+          The saved background couldn’t be opened. Choose a replacement image.
+        </p>
+      ) : null}
       {background.type === "blur" ? (
         <>
           <EditSlider
@@ -148,7 +155,6 @@ export function BackgroundControls() {
               From
               <input
                 type="color"
-                aria-label="Gradient start colour"
                 value={background.from}
                 onChange={(e) => onBackground({ ...background, from: e.target.value })}
               />
@@ -157,7 +163,6 @@ export function BackgroundControls() {
               To
               <input
                 type="color"
-                aria-label="Gradient end colour"
                 value={background.to}
                 onChange={(e) => onBackground({ ...background, to: e.target.value })}
               />

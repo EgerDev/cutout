@@ -1,10 +1,43 @@
 import { chromium } from "playwright";
+import { createRequire } from "node:module";
+
+const { version: playwrightVersion } = createRequire(import.meta.url)("playwright/package.json");
+const reported = new Set();
+
+async function launchChromium(launch, options) {
+  let channel =
+    options.channel ?? (process.env.CUTOUT_PINNED_BROWSER === "1" ? undefined : "chrome");
+  let launched;
+  try {
+    launched = await launch({ headless: true, ...options, channel });
+  } catch (error) {
+    if (
+      options.channel ||
+      channel !== "chrome" ||
+      !String(error?.message).includes("distribution 'chrome' is not found")
+    )
+      throw error;
+    channel = undefined;
+    launched = await launch({ headless: true, ...options });
+  }
+  const browser = typeof launched.browser === "function" ? launched.browser() : launched;
+  const binary =
+    options.executablePath ??
+    channel ??
+    (options.headless === false ? "chromium" : "chromium-headless-shell");
+  const identity = `${binary} ${browser.version()} via Playwright ${playwrightVersion}`;
+  if (!reported.has(identity)) {
+    reported.add(identity);
+    console.log(`Browser: ${identity}`);
+  }
+  return launched;
+}
 
 /**
  * Makes every context and page this browser creates bypass the page's Content Security
  * Policy by default. Playwright polls waitForFunction by evaluating strings, which an
- * enforced script-src without 'unsafe-eval' rightly forbids. Only the CSP suite, which
- * must see the real policy, opts out (launchChrome({ bypassCSP: false })).
+ * enforced script-src without 'unsafe-eval' may forbid. Suites testing the production
+ * policy opt out with launchChrome({ bypassCSP: false }).
  */
 export function bypassCsp(browser) {
   const newContext = browser.newContext.bind(browser);
@@ -62,30 +95,17 @@ export function tolerantTest(nodeTest, isWebkit) {
 }
 
 /**
- * Google Chrome when it is installed; Playwright's bundled Chromium otherwise.
- * Most Linux machines and CI images ship Chromium, not /opt/google/chrome.
+ * Local checks default to installed Chrome. CI uses its lockfile's Chromium.
  */
 export async function launchChrome({ bypassCSP = true, ...options } = {}) {
-  let browser;
-  try {
-    browser = await chromium.launch({ channel: "chrome", headless: true, ...options });
-  } catch (error) {
-    if (!String(error?.message).includes("distribution 'chrome' is not found")) throw error;
-    browser = await chromium.launch({ headless: true, ...options });
-  }
+  const browser = await launchChromium((settings) => chromium.launch(settings), options);
   return bypassCSP ? bypassCsp(browser) : browser;
 }
 
 /** Persistent/default context: CDP audit pages share its HTTP cache. */
-export async function launchChromeContext(profileDirectory, options = {}) {
-  try {
-    return await chromium.launchPersistentContext(profileDirectory, {
-      channel: "chrome",
-      headless: true,
-      ...options,
-    });
-  } catch (error) {
-    if (!String(error?.message).includes("distribution 'chrome' is not found")) throw error;
-    return chromium.launchPersistentContext(profileDirectory, { headless: true, ...options });
-  }
+export function launchChromeContext(profileDirectory, options = {}) {
+  return launchChromium(
+    (settings) => chromium.launchPersistentContext(profileDirectory, settings),
+    options,
+  );
 }

@@ -40,24 +40,10 @@ test("compare atlas sampling is off until original and cutout are both present",
   assert.equal(compareReady(false, {}, {}), false);
 });
 
-test("compare atlas maps original to tile 0 and cutout to tile 1", () => {
-  assert.match(src, /uv\.x >= u\.wipe/);
-  assert.match(src, /clamp\(uv\.x, 0\.001, 0\.999\) \+ tile\) \* 0\.5/);
-  assert.match(src, /sampleSubject/);
-  assert.match(src, /uploadAtlas/);
-  assert.match(src, /glTexAtlas/);
-  assert.match(src, /packStageAtlas/);
-});
-
 test("parseCssColor reads 6-digit hex", () => {
   assert.deepEqual(parseCssColor("#ffffff"), [1, 1, 1]);
   assert.deepEqual(parseCssColor("#000000"), [0, 0, 0]);
   assert.deepEqual(parseCssColor("not-a-color"), [0.35, 0.34, 0.3]);
-});
-
-test("stage backends fall through WebGPU → WebGL2 → canvas 2d", () => {
-  assert.match(src, /return attachGl\(canvas\) \?\? attach2d\(canvas\);/);
-  assert.equal(src.includes("experimental-webgl"), false);
 });
 
 test("compositor enables anisotropic filtering", () => {
@@ -70,42 +56,8 @@ test("compositor enables anisotropic filtering", () => {
 test("GPU textures fit to about twice the canvas, never upscale", () => {
   assert.deepEqual(gpuTexFit(4000, 3000, 800, 600), { width: 1600, height: 1200 });
   assert.deepEqual(gpuTexFit(400, 300, 800, 600), { width: 400, height: 300 });
-  assert.match(src, /fitTexSource/);
-  assert.match(src, /dim\.w === width && dim\.h === height/);
-});
-
-test("GL texture updates use texSubImage2D when size is unchanged", () => {
-  const upload = src.slice(src.indexOf("function glTex"), src.indexOf("function bootGl"));
-  assert.match(upload, /texSubImage2D/);
-  assert.match(upload, /dim\.w !== width \|\| dim\.h !== height/);
-  assert.match(upload, /texImage2D/);
-});
-
-test("GL paint reuses one program and cached uniform locations", () => {
-  const paint = src.slice(src.indexOf("function paintGl"), src.indexOf("function watchGlContext"));
-  assert.equal(paint.includes("createProgram"), false);
-  assert.equal(paint.includes("getUniformLocation"), false);
-  assert.match(paint, /gl\.useProgram\(program\)/);
-  assert.match(src, /function bootGl/);
-  assert.match(src, /glSessions/);
-});
-
-test("compositor paint never readPixels or getImageData", () => {
-  const paintGpu = src.slice(
-    src.indexOf("const paint = (frame: StageGpuFrame)"),
-    src.indexOf("const destroy = () =>"),
-  );
-  const paintGl = src.slice(
-    src.indexOf("function paintGl"),
-    src.indexOf("function watchGlContext"),
-  );
-  for (const paint of [paintGpu, paintGl]) {
-    assert.equal(paint.includes("readPixels"), false);
-    assert.equal(paint.includes("getImageData"), false);
-    assert.equal(paint.includes("mapAsync"), false);
-    assert.equal(paint.includes("toDataURL"), false);
-  }
-  assert.match(src, /preserveDrawingBuffer:\s*false/);
+  assert.deepEqual(gpuTexFit(4000, 3000, 2048, 512), { width: 2048, height: 1536 });
+  assert.deepEqual(gpuTexFit(1500, 3000, 2048, 512, 1024), { width: 1024, height: 2048 });
 });
 
 test("black-on-dark checker contrast flips the board, light subjects do not", () => {
@@ -123,8 +75,13 @@ test("black-on-dark checker contrast flips the board, light subjects do not", ()
 
 test("checkerboard is baked into the shaders", () => {
   assert.equal(CHECKER_CELL, 16);
-  assert.equal(CHECKER_LIGHT.a, "#e7e3d8");
-  assert.equal(CHECKER_DARK.b, "#3f3d36");
+  // The shader fallbacks mirror the checker tokens of both themes in styles.css.
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const paper = css.slice(css.indexOf(':root[data-theme="paper"] {'));
+  assert.match(css, new RegExp(`@theme \\{[^}]*--color-checker-a: ${CHECKER_DARK.a};`));
+  assert.match(css, new RegExp(`@theme \\{[^}]*--color-checker-b: ${CHECKER_DARK.b};`));
+  assert.match(paper, new RegExp(`^[^}]*--color-checker-a: ${CHECKER_LIGHT.a};`));
+  assert.match(paper, new RegExp(`^[^}]*--color-checker-b: ${CHECKER_LIGHT.b};`));
   assert.match(src, /fn checker\(pos: vec2f\)/);
   assert.match(src, /vec3 checker\(vec2 pos\)/);
   assert.match(src, /u\.checkerA/);

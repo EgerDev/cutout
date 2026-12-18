@@ -14,7 +14,7 @@ import {
 
 const listeners = new Set<(next: WorkspaceState, old: WorkspaceState) => void>();
 let state: WorkspaceState;
-let fetchSource: () => Promise<File>;
+let fetchSource: (src?: string, name?: string | null, signal?: AbortSignal) => Promise<File>;
 const store = {
   getState: () => state,
   subscribe: (listener: (next: WorkspaceState, old: WorkspaceState) => void) => {
@@ -22,7 +22,10 @@ const store = {
     return () => listeners.delete(listener);
   },
 };
-Object.assign(globalThis, { launchTestStore: store, launchTestFetch: () => fetchSource() });
+Object.assign(globalThis, {
+  launchTestStore: store,
+  launchTestFetch: (...args: Parameters<typeof fetchSource>) => fetchSource(...args),
+});
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (!context.parentURL?.includes("use-launch-params.ts")) return next(specifier, context);
@@ -463,4 +466,42 @@ test("healthy current settings-only plans accept their own no-op/transparent tra
   assert.equal(state.settings.current!.exportFormat, "png");
   assert.equal(listeners.size, 0);
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("the link's download is given the launch's signal, which every cancellation aborts", async (t) => {
+  for (const change of ["none", "abort", "select", "reset", "drop"])
+    await t.test(change, async () => {
+      setup();
+      const pending = deferred<File>(),
+        controller = new AbortController();
+      let given: { src?: string; name?: string | null; signal?: AbortSignal } = {};
+      fetchSource = (src, name, signal) => {
+        given = { src, name, signal };
+        return pending.promise;
+      };
+      const running = runLaunch(plan(), controller.signal);
+      await flush();
+      assert.equal(given.src, "https://images.example/linked.png");
+      assert.ok(given.signal, "fetchLaunchSource received a signal");
+      assert.equal(given.signal.aborted, false);
+      if (change === "abort") controller.abort();
+      if (change === "select") set({ items: [item("own")], activeId: "own" });
+      if (change === "reset") {
+        runtime.job++;
+        set({ phase: "idle" });
+      }
+      if (change === "drop") {
+        runtime.drop++;
+        set({ phase: "processing" });
+      }
+      await flush();
+      // Stop, a newer drop or reset, or another selection ends the download itself.
+      assert.equal(given.signal.aborted, change !== "none", change);
+      pending.resolve(file());
+      await flush();
+      if (change === "none") finish();
+      await flush();
+      await running;
+      assert.equal(listeners.size, 0);
+    });
 });

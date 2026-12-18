@@ -1,7 +1,7 @@
 import type { Preset } from "./editor/model.ts";
 import type { BackgroundMode, ExportFormat } from "./formats.ts";
 import { PRESETS } from "./editor/model.ts";
-import { sniffRasterType } from "./files.ts";
+import { sniffRasterType } from "./formats.ts";
 
 /**
  * Query parameters that drive the workspace from a link, for Shortcuts,
@@ -84,9 +84,30 @@ export function nameFromUrl(url: string, type: string) {
   } catch {
     // A malformed %-sequence: fall back to the default name.
   }
-  const ext = type.split("/")[1]?.replace("jpeg", "jpg") ?? "jpg";
-  const base = safeName(segment) ?? "image";
-  return /\.[a-z0-9]{2,5}$/i.test(base) ? base : `${base}.${ext}`;
+  return imageName(safeName(segment) ?? "image", type);
+}
+
+/** Extensions each sniffed type may keep; the first is the one given otherwise. */
+const EXTENSIONS: Record<string, readonly string[]> = {
+  "image/png": ["png", "apng"],
+  "image/jpeg": ["jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp"],
+  "image/webp": ["webp"],
+  "image/gif": ["gif"],
+  "image/bmp": ["bmp", "dib"],
+  "image/tiff": ["tiff", "tif"],
+  "image/avif": ["avif"],
+  "image/heic": ["heic", "heif", "hif", "heics"],
+  "image/x-icon": ["ico", "cur"],
+  "image/jxl": ["jxl"],
+};
+
+/** A name whose extension matches the bytes. Ingest routes drawings by extension, so a
+ *  linked GIF named plan.dxf (by its URL or by &name=) must not keep ".dxf". */
+export function imageName(name: string, type: string) {
+  const allowed = EXTENSIONS[type] ?? [type.split("/")[1] ?? "img"];
+  const match = /\.([a-z0-9]{2,5})$/i.exec(name);
+  if (match && allowed.includes(match[1]!.toLowerCase())) return name;
+  return `${match ? name.slice(0, match.index) || "image" : name}.${allowed[0]}`;
 }
 
 /** True when a launch must wait for the user: an image from another site, or any automatic download. */
@@ -101,6 +122,8 @@ const LAUNCH_STALL_MS = 30_000;
 const TOO_LARGE = "The linked image is larger than 50 MB.";
 const TOO_SLOW = "The linked image took too long to load.";
 const NOT_IMAGE = "The link is not an image.";
+const REDIRECTED =
+  "The link redirects to another address. Open the image itself and link its direct address.";
 const NO_SVG = "SVG links aren’t supported. Link a PNG, JPG or WebP instead.";
 /** Exact types only. A parameter after ";" is fine, but "image/png, text/html", a tab or a
  *  stray byte all passed startsWith("image/"), and the first one became a type Chromium
@@ -130,10 +153,19 @@ const LAUNCH_TYPES = new Set([
   "image/jxl",
 ]);
 
-/** Fetches the source image for a launch; the server must allow CORS for cross-origin URLs. */
-export async function fetchLaunchSource(url: string, name: string | null): Promise<File> {
-  // A plain controller and timer: AbortSignal.timeout is missing before Safari 16.
+/** Fetches the source image for a launch; the server must allow CORS for cross-origin URLs.
+ *  `signal` is the launch's own: Stop or a newer launch ends the download, not just the wait. */
+export async function fetchLaunchSource(
+  url: string,
+  name: string | null,
+  signal?: AbortSignal,
+): Promise<File> {
+  // A plain controller and timer: AbortSignal.timeout and AbortSignal.any are missing
+  // before Safari 16 and 17.4.
   const controller = new AbortController();
+  const stop = () => controller.abort(signal?.reason);
+  if (signal?.aborted) throw cancelled();
+  signal?.addEventListener("abort", stop, { once: true });
   let stalled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const wait = () => {
@@ -147,13 +179,26 @@ export async function fetchLaunchSource(url: string, name: string | null): Promi
   try {
     let response: Response;
     try {
-      response = await fetch(url, { mode: "cors", credentials: "omit", signal: controller.signal });
+      // No cookies, and no redirects: the prompt named one host, and following a redirect
+      // would contact another before anything here could refuse it.
+      response = await fetch(url, {
+        mode: "cors",
+        credentials: "omit",
+        redirect: "manual",
+        signal: controller.signal,
+      });
     } catch (error) {
       if (stalled) throw new Error(TOO_SLOW, { cause: error });
+      if (signal?.aborted) throw cancelled();
       throw new Error(
         "Couldn’t load the linked image. The site hosting it must allow cross-origin access.",
         { cause: error },
       );
+    }
+    // A redirect is returned unfollowed (opaque, status 0): ask for the image's own address.
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      void response.body?.cancel();
+      throw new Error(REDIRECTED);
     }
     if (!response.ok) throw new Error(`Couldn’t load the linked image (${response.status}).`);
     if (Number(response.headers.get("content-length")) > LAUNCH_MAX_BYTES) {
@@ -173,6 +218,11 @@ export async function fetchLaunchSource(url: string, name: string | null): Promi
     const reader = response.body?.getReader();
     try {
       for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
+        // A browser errors the body on abort; stop here too if a chunk was already queued.
+        if (signal?.aborted) {
+          void reader?.cancel();
+          throw cancelled();
+        }
         wait();
         size += part.value.byteLength;
         if (size > LAUNCH_MAX_BYTES) {
@@ -190,13 +240,17 @@ export async function fetchLaunchSource(url: string, name: string | null): Promi
       }
     } catch (error) {
       if (stalled) throw new Error(TOO_SLOW, { cause: error });
+      if (signal?.aborted) throw cancelled();
       throw error;
     }
     return launchFile(chunks, name, url);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
 }
+
+const cancelled = () => new DOMException("The linked image was cancelled.", "AbortError");
 
 /** The File's type is the blob: URL's Content-Type, so it comes from the bytes, never the
  *  server: markup can sit behind any padding and any chunk boundary. */
@@ -204,7 +258,7 @@ function launchFile(chunks: Uint8Array<ArrayBuffer>[], name: string | null, url:
   const type = sniffRasterType(head(chunks, 64));
   // SVG can carry script; a blob: URL of it would run as this origin.
   if (!type) throw notImage(chunks);
-  return new File(chunks, name ?? nameFromUrl(url, type), { type });
+  return new File(chunks, name ? imageName(name, type) : nameFromUrl(url, type), { type });
 }
 
 const notImage = (chunks: Uint8Array[]) => new Error(startsWithMarkup(chunks) ? NO_SVG : NOT_IMAGE);

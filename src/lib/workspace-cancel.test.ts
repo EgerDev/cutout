@@ -102,6 +102,8 @@ const { useWorkspace } = await import("./workspace-store.ts");
 const { runQueue } = await import("./workspace-queue.ts");
 const { hydratePreview } = await import("./workspace-ingest.ts");
 const { defaults } = await import("./editor/model.ts");
+const { snapshotSession } = await import("./editor/session.ts");
+const { hasUnsavedWork } = await import("./workspace-saved.ts");
 // The store checks `typeof window` for its e2e export at load; the queue only uses
 // window for the progress-throttle timer at call time.
 (globalThis as { window?: unknown }).window = globalThis;
@@ -258,6 +260,65 @@ test("a late success or progress on a stopped item is dropped", async () => {
   assert.equal(revoked.includes(sourceUrl), false);
   assert.equal(get().progress, progressBefore, "late progress was ignored");
   assert.equal(removalCalls.length, 1, "second queued item never started");
+});
+
+test("reprocessing keeps the edited cutout through Stop, failure and autosave until a replacement succeeds", async () => {
+  const initial = removalResult().blob;
+  seed(
+    [item("a", "done", { resultBlob: initial, resultUrl: "blob:original", width: 4, height: 4 })],
+    {
+      phase: "result",
+      removalMode: "maximum",
+      settings: { a: { ...defaults, feather: 3 } },
+    },
+  );
+  const corrected = new Blob(["corrected"], { type: "image/png" });
+  get().replaceResult(corrected);
+  const { resultUrl } = get().items[0]!;
+  const assertRetained = (disposition: string) => {
+    assert.equal(get().items[0]!.resultBlob, corrected);
+    assert.equal(get().items[0]!.resultUrl, resultUrl);
+    assert.equal(get().items[0]!.removalNote, "refined");
+    assert.equal(get().items[0]!.width, 4);
+    assert.equal(revoked.includes(resultUrl), false);
+    assert.ok(hasUnsavedWork(get()));
+    const snapshot = snapshotSession(get());
+    assert.equal(snapshot.removalMode, "maximum");
+    assert.equal(snapshot.items[0]!.disposition, disposition);
+    assert.equal(snapshot.items[0]!.result, corrected);
+    assert.equal(snapshot.items[0]!.settings.feather, 3);
+  };
+
+  get().reprocessActive();
+  await drained();
+  assertRetained("pending");
+  removalCalls[0]!.rejectOnAbort = false;
+  get().cancelProcessing();
+  removalCalls[0]!.resolve(removalResult());
+  await drained();
+  assert.equal(get().phase, "result");
+  assert.equal(get().items[0]!.status, "done");
+  assertRetained("stopped");
+
+  get().retryItem("a");
+  await drained();
+  removalCalls[1]!.reject(new DOMException("The operation was aborted.", "AbortError"));
+  await drained();
+  assert.equal(get().phase, "result");
+  assert.equal(get().items[0]!.status, "done");
+  assertRetained("failed");
+
+  get().retryItem("a");
+  await drained();
+  const replacement = removalResult().blob;
+  removalCalls[2]!.resolve({ ...removalResult(), blob: replacement, width: 8 });
+  await drained();
+  assert.equal(get().items[0]!.resultBlob, replacement);
+  assert.equal(get().items[0]!.width, 8);
+  assert.equal(get().items[0]!.error, undefined);
+  assert.equal(revoked.filter((url) => url === resultUrl).length, 1);
+  URL.revokeObjectURL(get().items[0]!.resultUrl!);
+  URL.revokeObjectURL(resultUrl!);
 });
 
 test("retrying a stopped item runs it once, serialized, without reviving siblings", async () => {

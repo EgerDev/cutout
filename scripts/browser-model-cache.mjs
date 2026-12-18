@@ -6,9 +6,10 @@ const verifiedAppUrl = (await requireCutout(appCandidates("http://127.0.0.1:8080
 );
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchChrome } from "./chrome.mjs";
+import { launchChrome, launchChromeContext } from "./chrome.mjs";
 import { installFake } from "./fake-transformers.mjs";
 import { MODEL_NOTICES } from "../src/lib/model-notices.ts";
+import { REMOVAL_MODELS, REMOVAL_MODEL_SHA256 } from "../src/lib/removal-model-specs.ts";
 
 const models = [
   ["birefnet", "BiRefNet lite", "studioludens/birefnet-lite-512"],
@@ -213,27 +214,21 @@ test("C18: clear reports a snapshot truthfully when a concurrent cache write lan
   }
 });
 
-test("E03-02: an aborted model download uses cancelled copy", async () => {
+test("E03-02: cancelling a live model download explains which files are kept", async () => {
   const page = await downloadRemover(`async (call) => {
-    if (call.kind === "model") await new Promise(resolve => setTimeout(resolve, 3000));
+    if (call.kind !== "model") return;
+    call.progress({ status: "progress", file: call.file, progress: 50, loaded: 50, total: 100 });
+    await new Promise(() => {});
   }`);
   try {
-    await page.evaluate(async () => {
-      const canvas = new OffscreenCanvas(120, 80);
-      const ctx = canvas.getContext("2d");
-      const gradient = ctx.createLinearGradient(0, 0, 120, 80);
-      gradient.addColorStop(0, "#1357d5");
-      gradient.addColorStop(0.5, "#f28b12");
-      gradient.addColorStop(1, "#45b96b");
-      ctx.fillStyle = gradient;
-      ctx.fillRect(0, 0, 120, 80);
-      const blob = await canvas.convertToBlob();
-      await window.__cutoutTest.useWorkspace
-        .getState()
-        .receiveFiles([new File([blob], "preempt.png", { type: "image/png" })]);
-    });
-    await page.getByRole("status").waitFor();
-    assert.equal(await page.getByRole("status").textContent(), "Stopped.");
+    await page.getByText("50%", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Cancel BiRefNet lite", exact: true }).click();
+    const status = page.getByRole("status");
+    await status.waitFor();
+    assert.equal(
+      await status.textContent(),
+      "Stopped waiting. Any finished model files stay on this device.",
+    );
     assert.doesNotMatch(await page.getByRole("dialog").innerText(), /Check your connection/);
   } finally {
     await page.context().browser().close();
@@ -290,98 +285,113 @@ test("E03-02: Download all does not replace cancelled copy with connection advic
   }
 });
 
-// Real-model integrity rows are opt-in. The caller must hold the shared real-model lock and
-// supply a persistent profile under its scratch directory. These load models, never corpus images.
+// Hosted CI requires the real-model rows; local runs may opt in with a dedicated profile.
 const realIntegrity = process.env.RUN_REAL_MODELS === "1";
+const profile = process.env.MODEL_CACHE_PROFILE;
+if (realIntegrity) assert.ok(profile, "MODEL_CACHE_PROFILE is required for real model rows");
+const provider = process.platform === "linux" ? "wasm" : "webgpu";
+const spec = REMOVAL_MODELS.birefnet;
+const weightFile = `onnx/${spec.routes[provider].onnxFile}`;
+
+const realModelContext = () =>
+  launchChromeContext(profile, {
+    bypassCSP: true,
+    args:
+      provider === "wasm"
+        ? ["--disable-gpu"]
+        : ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist"],
+  });
+
 for (const realm of ["page", "worker"]) {
-  for (const file of ["onnx/model_fp16.onnx", "config.json", "preprocessor_config.json"]) {
+  for (const target of ["ONNX weights", "config.json", "preprocessor_config.json"]) {
+    const file = target === "ONNX weights" ? weightFile : target;
     test(
-      `P1 real integrity: ${realm} heals tampered ${file}`,
+      `P1 real integrity: ${realm} heals tampered ${target}`,
       { skip: !realIntegrity, timeout: 180_000 },
-      async () => {
-        const { launchChromeContext } = await import("./chrome.mjs");
-        assert.ok(
-          process.env.MODEL_CACHE_PROFILE,
-          "MODEL_CACHE_PROFILE is required for real model rows",
-        );
-        const context = await launchChromeContext(process.env.MODEL_CACHE_PROFILE, {
-          bypassCSP: true,
-          args: ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist"],
-        });
+      async (t) => {
+        const context = await realModelContext();
         try {
           const page = await context.newPage();
           await page.goto(verifiedAppUrl);
+          t.diagnostic(`BiRefNet ${provider} ${file} in ${realm}`);
           async function load() {
-            return page.evaluate(async (realm) => {
-              const source = `
-              import { createRemovalEnginePool } from ${JSON.stringify(new URL("/src/lib/removal-model.ts", location.href).href)};
-              import { classifyError } from ${JSON.stringify(new URL("/src/lib/errors.ts", location.href).href)};
-              const pool = createRemovalEnginePool();
-              async function load() {
-                try {
-                  await pool.use({ model: "birefnet", provider: "webgpu", context: ${JSON.stringify(realm)} }, {}, () => {});
-                  return { ok: true };
-                } catch (error) { return { ok: false, code: error.code, failure: classifyError(error) }; }
-                finally { await pool.releaseAllIdle(); }
-              }
-            `;
-              if (realm === "page") {
-                const module = await import(
-                  URL.createObjectURL(
-                    new Blob([source + "export { load };"], { type: "text/javascript" }),
-                  )
-                );
-                return module.load();
-              }
-              const { readEnv } = await import("/src/lib/device.ts");
-              const { classifyError } = await import("/src/lib/errors.ts");
-              return new Promise((resolve, reject) => {
-                // Exercise the actual worker entry, including its canvas/runtime setup.
-                const worker = new Worker(
-                  new URL("/src/lib/removal-worker.ts?worker_file&type=module", location.href),
-                  { type: "module" },
-                );
-                worker.onmessage = ({ data }) => {
-                  if (data.type !== "done" && data.type !== "error") return;
-                  worker.terminate();
-                  if (data.type === "done") resolve({ ok: true });
-                  else {
-                    const error = Object.assign(new Error(data.message), {
-                      name: data.name,
-                      code: data.code,
-                    });
-                    resolve({
+            return page.evaluate(
+              async ({ realm, provider }) => {
+                const { classifyError } = await import("/src/lib/errors.ts");
+                if (realm === "page") {
+                  const { createRemovalEnginePool } = await import("/src/lib/removal-model.ts");
+                  const pool = createRemovalEnginePool();
+                  try {
+                    await pool.use({ model: "birefnet", provider, context: "page" }, {}, () => {});
+                    return { ok: true };
+                  } catch (error) {
+                    return {
                       ok: false,
-                      code: data.code,
-                      detail: data.detail,
+                      code: error.code,
                       failure: classifyError(error),
-                    });
+                      detail: String(error.cause ?? error),
+                    };
+                  } finally {
+                    await pool.releaseAllIdle();
                   }
-                };
-                worker.onerror = (error) => {
-                  worker.terminate();
-                  reject(new Error(error.message));
-                };
-                worker.postMessage({ type: "warmup", id: 1, env: readEnv() });
-              });
-            }, realm);
+                }
+                const { readEnv } = await import("/src/lib/device.ts");
+                return new Promise((resolve, reject) => {
+                  // Exercise the actual worker entry, including its canvas/runtime setup.
+                  const worker = new Worker(
+                    new URL("/src/lib/removal-worker.ts?worker_file&type=module", location.href),
+                    { type: "module" },
+                  );
+                  worker.onmessage = ({ data }) => {
+                    if (data.type !== "done" && data.type !== "error") return;
+                    worker.terminate();
+                    if (data.type === "done") resolve({ ok: true });
+                    else {
+                      const error = Object.assign(new Error(data.message), {
+                        name: data.name,
+                        code: data.code,
+                      });
+                      resolve({
+                        ok: false,
+                        code: data.code,
+                        detail: data.detail,
+                        failure: classifyError(error),
+                      });
+                    }
+                  };
+                  worker.onerror = (error) => {
+                    worker.terminate();
+                    reject(new Error(error.message));
+                  };
+                  worker.postMessage({
+                    type: "warmup",
+                    id: 1,
+                    env: readEnv(),
+                    noWebgpu: provider === "wasm",
+                  });
+                });
+              },
+              { realm, provider },
+            );
           }
           assert.deepEqual(await load(), { ok: true });
-          const key = await page.evaluate(async (file) => {
-            const cache = await caches.open("transformers-cache");
-            const request = (await cache.keys()).find(
-              (key) =>
-                key.url.includes("/studioludens/birefnet-lite-512/") &&
-                key.url.endsWith(`/${file}`),
-            );
-            if (!request) throw new Error(`No cached ${file}`);
-            const response = await cache.match(request);
-            const bytes = new Uint8Array(await response.arrayBuffer());
-            // In-band mutation preserves the model's protobuf structure and the JSON's syntax.
-            bytes[Math.floor(bytes.length * 0.7)] ^= 1;
-            await cache.put(request, new Response(bytes, { headers: response.headers }));
-            return request.url;
-          }, file);
+          const key = await page.evaluate(
+            async ({ file, id, revision }) => {
+              const cache = await caches.open("transformers-cache");
+              const request = (await cache.keys()).find(
+                (key) =>
+                  key.url.includes(`/${id}/resolve/${revision}/`) && key.url.endsWith(`/${file}`),
+              );
+              if (!request) throw new Error(`No cached ${file}`);
+              const response = await cache.match(request);
+              const bytes = new Uint8Array(await response.arrayBuffer());
+              // In-band mutation preserves the model's protobuf structure and the JSON's syntax.
+              bytes[Math.floor(bytes.length * 0.7)] ^= 1;
+              await cache.put(request, new Response(bytes, { headers: response.headers }));
+              return request.url;
+            },
+            { file, id: spec.modelId, revision: spec.revision },
+          );
           let downloads = 0;
           context.on("request", (request) => {
             if (request.url() === key) downloads++;
@@ -395,7 +405,6 @@ for (const realm of ["page", "worker"]) {
               byte.toString(16).padStart(2, "0"),
             ).join("");
           }, key);
-          const { REMOVAL_MODEL_SHA256 } = await import("../src/lib/removal-model-specs.ts");
           assert.equal(intact, REMOVAL_MODEL_SHA256.birefnet[file]);
         } finally {
           await context.close();
@@ -409,15 +418,10 @@ test(
   "P1 real integrity: a fresh tampered JSON fails once with actionable non-retryable copy",
   { skip: !realIntegrity, timeout: 180_000 },
   async () => {
-    const { launchChromeContext } = await import("./chrome.mjs");
-    const context = await launchChromeContext(process.env.MODEL_CACHE_PROFILE, { bypassCSP: true });
+    const context = await realModelContext();
     try {
       const page = await context.newPage();
       await page.goto(verifiedAppUrl);
-      const spec = {
-        modelId: "studioludens/birefnet-lite-512",
-        revision: "4a3c40c36c94093cc1e724d9ea428b8fa4b57dc7",
-      };
       const key = `https://huggingface.co/${spec.modelId}/resolve/${spec.revision}/preprocessor_config.json`;
       await page.evaluate(async (key) => {
         await (await caches.open("transformers-cache")).delete(key);
@@ -430,19 +434,19 @@ test(
           body: '{"image_processor_type":"ImageFeatureExtractor"}',
         });
       });
-      const result = await page.evaluate(async () => {
+      const result = await page.evaluate(async (provider) => {
         const { createRemovalEnginePool } = await import("/src/lib/removal-model.ts");
         const { classifyError } = await import("/src/lib/errors.ts");
         const pool = createRemovalEnginePool();
         try {
-          await pool.use({ model: "birefnet", provider: "webgpu", context: "page" }, {}, () => {});
+          await pool.use({ model: "birefnet", provider, context: "page" }, {}, () => {});
           return { unexpectedSuccess: true };
         } catch (error) {
           return { code: error.code, ...classifyError(error) };
         } finally {
           await pool.releaseAllIdle();
         }
-      });
+      }, provider);
       assert.equal(result.code, "model");
       assert.equal(result.retryable, false);
       assert.match(result.message, /safety check.*reload/);
@@ -465,18 +469,18 @@ for (const storage of ["disabled", "absent", "denied"]) {
     `P1 real integrity: ${storage} Cache Storage cannot bypass the download check`,
     { skip: !realIntegrity, timeout: 60_000 },
     async () => {
-      const { launchChromeContext } = await import("./chrome.mjs");
-      const context = await launchChromeContext(process.env.MODEL_CACHE_PROFILE, {
-        bypassCSP: true,
-      });
+      const context = await realModelContext();
       try {
+        let downloads = 0;
         await context.route(
-          "**/studioludens/birefnet-lite-512/resolve/*/preprocessor_config.json",
-          (route) =>
-            route.fulfill({
+          `**/${spec.modelId}/resolve/${spec.revision}/preprocessor_config.json`,
+          (route) => {
+            downloads++;
+            return route.fulfill({
               contentType: "application/json",
               body: '{"image_processor_type":"ImageFeatureExtractor"}',
-            }),
+            });
+          },
         );
         const page = await context.newPage();
         await page.goto(verifiedAppUrl);
@@ -502,6 +506,7 @@ for (const storage of ["disabled", "absent", "denied"]) {
           }
         }, storage);
         assert.equal(result, "removal-model-integrity");
+        assert.equal(downloads, 1, "verification rejected the actual network response");
       } finally {
         await context.close();
       }

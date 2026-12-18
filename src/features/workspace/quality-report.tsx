@@ -16,6 +16,7 @@ export function QualityReport({ open }: { readonly open: boolean }) {
   useEffect(() => {
     if (!open || !item?.resultBlob) return;
     const result = item.resultBlob;
+    const controller = new AbortController();
     let live = true;
     let idle = 0;
     const run = () => {
@@ -24,11 +25,16 @@ export function QualityReport({ open }: { readonly open: boolean }) {
       setIssues([]);
       void import("@/lib/editor/quality-live")
         .then(({ inspectEditedQuality }) =>
-          inspectEditedQuality(result, item.source, settings, item.width, item.height).then(
-            (next) => {
-              if (live) setIssues(next);
-            },
-          ),
+          inspectEditedQuality(
+            result,
+            item.source,
+            settings,
+            item.width,
+            item.height,
+            controller.signal,
+          ).then((next) => {
+            if (live) setIssues(next);
+          }),
         )
         .catch((error: unknown) => {
           if (live) {
@@ -48,6 +54,7 @@ export function QualityReport({ open }: { readonly open: boolean }) {
     }, AFTER_SHEET_MS);
     return () => {
       live = false;
+      controller.abort();
       clearTimeout(start);
       if (idle && typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
     };

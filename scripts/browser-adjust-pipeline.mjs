@@ -49,12 +49,12 @@ before(async () => {
       return { result, source };
     };
     /** Alpha along the middle row of a matte, and its size. */
-    window.row = async (matte) => {
+    window.row = async (matte, capped = false) => {
       const { bitmap, owned } = await window.pipeline.canvas.matteBitmap(matte);
       const c = new OffscreenCanvas(bitmap.width, bitmap.height);
       const x = c.getContext("2d");
       x.drawImage(bitmap, 0, 0);
-      if (owned) bitmap.close();
+      if (owned || !capped) bitmap.close();
       const data = x.getImageData(0, Math.floor(c.height / 2), c.width, 1).data;
       const alpha = [];
       for (let i = 3; i < data.length; i += 4) alpha.push(data[i]);
@@ -83,6 +83,7 @@ test("the live preview mattes a copy capped at 1600 px, with feather and choke s
       await canvas.editedMatte(input.result, input.source, settings, {
         maxSide: canvas.MATTE_PREVIEW_MAX,
       }),
+      true,
     );
     const aborted = new AbortController();
     aborted.abort();
@@ -127,6 +128,7 @@ test("a tight matte takes its bounds from the edge pass instead of decoding agai
       const { result, source } = await window.cutout();
       const before = window.__bitmaps.all;
       const matte = await canvas.editedMatte(result, source, settings, { tight });
+      matte.bitmap?.close();
       return { decodes: window.__bitmaps.all - before, bounds: matte.bounds };
     };
     return { loose: await count(false), tight: await count(true) };
@@ -184,4 +186,64 @@ test("the quality probe reads the capped, untrimmed matte", async () => {
   });
   assert.deepEqual([report.width, report.height], [256, 128], "full frame, not the subject");
   assert.ok(report.big <= 1, `the probe decoded ${report.big} full-size bitmaps`);
+});
+
+test("full-size export bitmaps close after success, cancellation and failure", async () => {
+  const report = await page.evaluate(async (base) => {
+    const { encodeExport } = await import(base + "/src/lib/editor/export.ts");
+    const { defaults } = window.pipeline.model;
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    c.getContext("2d").fillRect(16, 16, 32, 32);
+    const result = await new Promise((resolve) => c.toBlob(resolve));
+    const source = new File([result], "small.png", { type: "image/png" });
+    const create = window.createImageBitmap;
+    const reports = [];
+    try {
+      for (const [name, edits] of [
+        ["trim", { preset: "trim" }],
+        ["feather", { feather: 2 }],
+        ["abort", { feather: 2 }],
+        [
+          "fail",
+          {
+            shadow: true,
+            background: { type: "image", url: "/missing" },
+            backgroundBlob: new Blob(["broken"]),
+          },
+        ],
+      ]) {
+        const made = [];
+        const abort = new AbortController();
+        window.createImageBitmap = async (...args) => {
+          const bitmap = await create(...args);
+          made.push(bitmap);
+          if (name === "abort" && args[0] instanceof HTMLCanvasElement) abort.abort();
+          return bitmap;
+        };
+        let status = "ok";
+        try {
+          await encodeExport({ result, source, settings: { ...defaults, ...edits } }, abort.signal);
+        } catch (error) {
+          status = error.name;
+        }
+        reports.push({
+          name,
+          count: made.length,
+          live: made.filter((bitmap) => bitmap.width > 0).length,
+          status,
+        });
+      }
+    } finally {
+      window.createImageBitmap = create;
+    }
+    return reports;
+  }, base);
+  for (const row of report) {
+    assert.ok(row.count > 0, row.name);
+    assert.equal(row.live, 0, row.name);
+    if (row.name === "abort") assert.equal(row.status, "AbortError");
+    else if (row.name === "fail") assert.notEqual(row.status, "ok");
+    else assert.equal(row.status, "ok");
+  }
 });

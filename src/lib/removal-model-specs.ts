@@ -50,6 +50,7 @@ export interface RemovalLoadFactories {
   ): Promise<boolean>;
   /** Removes every cached file of the model id (E05-01); true when the cache was reachable. */
   evictModelCache?(model: RemovalModelKind): Promise<boolean>;
+  evictIntegrityFile?(model: RemovalModelKind, file: string): Promise<boolean>;
 
   loadProcessor(
     model: RemovalModelKind,

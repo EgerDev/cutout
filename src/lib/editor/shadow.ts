@@ -10,13 +10,29 @@ export function paintShadow(
 ) {
   if (!settings.shadow || dest.width <= 0 || dest.height <= 0) return;
   ctx.save();
-  ctx.globalAlpha = settings.shadowOpacity / 100;
-  if (settings.shadowKind === "cast") {
-    paintCast(ctx, dest, canvasHeight, settings, silhouette, silhouetteBounds);
-  } else {
-    paintContact(ctx, dest, canvasHeight, settings);
+  try {
+    ctx.globalAlpha = settings.shadowOpacity / 100;
+    const cast = settings.shadowKind === "cast";
+    const radius = Math.max(
+      0.5,
+      (settings.shadowSoftness / 100) * dest.width + (cast ? settings.shadowSpread : 0),
+    );
+    if (Reflect.has(ctx, "filter")) ctx.filter = `blur(${radius}px)`;
+    else {
+      // Draw the shape off the plate; only its native canvas shadow lands on it.
+      const offset = Math.ceil(
+        ctx.canvas.width + Math.abs(dest.x) + dest.width * 3 + dest.height * 2,
+      );
+      ctx.translate(-offset, 0);
+      ctx.shadowOffsetX = offset;
+      ctx.shadowColor = settings.shadowColor;
+      ctx.shadowBlur = radius * 2;
+    }
+    if (cast) paintCast(ctx, dest, canvasHeight, settings, silhouette, silhouetteBounds);
+    else paintContact(ctx, dest, canvasHeight, settings);
+  } finally {
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function paintContact(
@@ -26,7 +42,6 @@ function paintContact(
   settings: EditSettings,
 ) {
   const sw = dest.width;
-  ctx.filter = `blur(${Math.max(0.5, (settings.shadowSoftness / 100) * sw)}px)`;
   ctx.fillStyle = settings.shadowColor;
   ctx.beginPath();
   ctx.ellipse(
@@ -55,7 +70,6 @@ function paintCast(
   const dy =
     Math.abs(Math.cos(angle)) * distance * 0.35 +
     (settings.shadowDistance / 100) * canvasHeight * 0.15;
-  const blur = Math.max(0.5, (settings.shadowSoftness / 100) * dest.width + settings.shadowSpread);
   const skew = (settings.shadowPerspective / 100) * 0.9;
   ctx.translate(dest.x + dest.width / 2 + dx, dest.y + dest.height + dy);
   ctx.transform(
@@ -66,7 +80,6 @@ function paintCast(
     0,
     0,
   );
-  ctx.filter = `blur(${blur}px)`;
   ctx.fillStyle = settings.shadowColor;
   if (silhouette && settings.shadowSilhouette) {
     // Tint on an isolated surface: source-in on the output erases its plate,

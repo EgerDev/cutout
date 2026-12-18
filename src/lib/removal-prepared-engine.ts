@@ -104,8 +104,9 @@ export function prepareRemovalEngine(options: PrepareEngineOptions): PreparedRem
           candidate == null ? "model-output" : undefined,
         );
       }
-      for (let index = 0; index < tensor.data.length; index += 1) {
-        if (!Number.isFinite(tensor.data[index])) {
+      const data = tensor.data;
+      for (let index = 0; index < data.length; index += 1) {
+        if (!Number.isFinite(data[index])) {
           return rejectReturnedTensor(
             request,
             tensor,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CutoutError } from "./errors.ts";
+import { jpegHead, pngHead } from "./fixtures/raster-heads.ts";
 import {
   CUTOUT_EXPORT_TYPE,
   dropRejectionMessage,
@@ -127,14 +128,15 @@ test("toProcessableFile normalizes image/jpg and empty MIME types to standard fo
 });
 
 test("toProcessableFile detects magic bytes for PNG without extension or MIME", async () => {
-  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  // A whole header: a raster whose declared size cannot be read is refused.
+  const pngBytes = new Uint8Array(pngHead(16, 8));
   const rawPng = new File([pngBytes], "untyped-image", { type: "" });
   const processed = await toProcessableFile(rawPng);
   assert.equal(processed.type, "image/png");
 });
 
 test("toProcessableFile detects magic bytes for JPEG without extension or MIME", async () => {
-  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46]);
+  const jpegBytes = new Uint8Array(jpegHead(16, 8));
   const rawJpeg = new File([jpegBytes], "untyped-jpeg", { type: "" });
   const processed = await toProcessableFile(rawJpeg);
   assert.equal(processed.type, "image/jpeg");
@@ -261,11 +263,27 @@ test("iOS Safari file input uses image/* so Photos opens", () => {
   assert.equal(IMAGE_ACCEPT_IOS.includes(".pdf"), false);
 });
 
-test("CAD and HEIC converters load on demand", () => {
-  const src = readFileSync(new URL("./files.ts", import.meta.url), "utf8");
-  assert.match(src, /await import\("\.\/cad\.ts"\)/);
-  assert.match(src, /heic-to\/csp/);
-  assert.equal(src.includes('from "./cad.ts"'), false);
+test("loading the file pipeline leaves CAD and HEIC converters unloaded", async () => {
+  const { registerHooks } = await import("node:module");
+  const imports: string[] = [];
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "./cad.ts" || specifier === "heic-to/csp") imports.push(specifier);
+      return next(specifier, context);
+    },
+  });
+  try {
+    const { toProcessableFile } = await import(
+      new URL("./files.ts?lazy-converters", import.meta.url).href
+    );
+    assert.deepEqual(imports, []);
+    await assert.rejects(toProcessableFile(new File(["0\nEOF\n"], "empty.dxf")), {
+      code: "drawing",
+    });
+    assert.deepEqual(imports, ["./cad.ts"]);
+  } finally {
+    hook.deregister();
+  }
 });
 
 test("IMAGE_ACCEPT_ATTRIBUTE avoids slow unregistered MIME types and includes standard types and extensions", () => {
@@ -336,33 +354,6 @@ test("isFileTransfer detects file drag operations accurately and efficiently", (
     items: [{ kind: "file", type: "image/jpeg" }],
   } as unknown as DataTransfer;
   assert.equal(isFileTransfer(webImageTransfer), true);
-});
-
-test("decode falls back to ImageDecoder then heic-to and skips HEIC types", () => {
-  const decode = readFileSync(new URL("./decode-bitmap.ts", import.meta.url), "utf8");
-  const files = readFileSync(new URL("./files.ts", import.meta.url), "utf8");
-  const worker = readFileSync(new URL("./decode-worker.ts", import.meta.url), "utf8");
-  assert.match(files, /await bitmapFromBlob\(/);
-  assert.match(worker, /await bitmapFromBlob\(/);
-  assert.equal(files.includes("async function bitmapFromBlob"), false);
-  assert.equal(worker.includes("async function bitmapFromBlob"), false);
-  const body = decode.slice(
-    decode.indexOf("export async function bitmapFromBlob"),
-    decode.indexOf("async function bitmapFromImageDecoder"),
-  );
-  const createFirst = body.indexOf("createImageBitmap(blob)");
-  const decoder = body.indexOf("bitmapFromImageDecoder");
-  const heic = body.indexOf("heic-to/csp");
-  assert.ok(createFirst >= 0 && decoder > createFirst && heic > decoder);
-  assert.match(body, /catch \{/);
-  assert.match(body, /heicTo\(\{ blob, type: "bitmap" \}\)/);
-  const helper = decode.slice(decode.indexOf("async function bitmapFromImageDecoder"));
-  assert.match(helper, /if \(!type \|\| HEIC_TYPE\.test\(type\)\) return null;/);
-  assert.match(helper, /isTypeSupported/);
-  assert.match(helper, /data: blob\.stream\(\)/);
-  assert.match(helper, /preferAnimation:\s*false/);
-  assert.match(decode, /finally \{\s*image\.close\(\);/s);
-  assert.match(decode, /finally \{\s*decoder\?\.close\(\);/s);
 });
 
 test("isCutoutExportDrag ignores outbound cutout drags without changing Finder drops", () => {
@@ -1085,4 +1076,120 @@ test("object URL, main preview and worker callers use the current device limits"
     delete scope.window;
     delete scope.Worker;
   }
+});
+
+test("a stalled DXF retires the decoder without parsing the file again on the page", async (t) => {
+  const { toProcessableFile } = (await import(
+    new URL("./files.ts?dxf-timeout", import.meta.url).href
+  )) as typeof import("./files.ts");
+  const scope = globalThis as { Worker?: unknown; window?: unknown };
+  let posted: () => void;
+  const dispatched = new Promise<void>((done) => {
+    posted = done;
+  });
+  let count = 0;
+  let terminated = false;
+  class Decoder extends EventTarget {
+    constructor() {
+      super();
+      count++;
+    }
+    postMessage({ id, operation }: { id: number; operation: string }) {
+      assert.equal(operation, "dxf");
+      if (count === 1) posted();
+      else
+        queueMicrotask(() =>
+          this.dispatchEvent(
+            new MessageEvent("message", {
+              data: { id, error: "drawing", message: "Drawing could not be read." },
+            }),
+          ),
+        );
+    }
+    terminate() {
+      terminated = true;
+    }
+  }
+  scope.Worker = Decoder;
+  scope.window = { setTimeout: (run: () => void, ms: number) => setTimeout(run, ms), clearTimeout };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const drawing = new File(["0\nEOF\n"], "plan.dxf");
+    drawing.arrayBuffer = async () => {
+      throw new Error("Unexpected page parser");
+    };
+    const conversion = toProcessableFile(drawing);
+    await dispatched;
+    t.mock.timers.tick(8000);
+    await assert.rejects(conversion, { code: "drawing" });
+    assert.equal(terminated, true);
+    await assert.rejects(toProcessableFile(drawing), {
+      code: "drawing",
+      message: "Drawing could not be read.",
+    });
+    assert.equal(count, 2);
+  } finally {
+    delete scope.Worker;
+    delete scope.window;
+  }
+});
+
+const codeOf = async (promise: Promise<unknown>) => {
+  try {
+    await promise;
+    return "resolved";
+  } catch (error) {
+    return error instanceof CutoutError ? error.code : String(error);
+  }
+};
+
+test("image bytes named as a drawing are decoded as images, never parsed as drawings", async () => {
+  const { rasterHeads } = await import("./fixtures/raster-heads.ts");
+  const gif = rasterHeads(16, 8).find(([label]) => label === "gif")![1];
+  for (const name of ["plan.dxf", "sheet.pdf", "model.skp", "plan.dwg"])
+    for (const type of ["image/gif", "", "image/vnd.dxf", "application/pdf"]) {
+      const file = new File([new Uint8Array([...gif, ...new Uint8Array(64)])], name, { type });
+      // In Node no image decoder exists, so an image ends as "decode"; the drawing branch
+      // would have answered "drawing".
+      assert.equal(
+        await codeOf(toProcessableFile(file)),
+        "decode",
+        `${name} as ${type || "untyped"}`,
+      );
+    }
+});
+
+test("real drawings still reach the drawing converter", async () => {
+  const text = (value: string) => new TextEncoder().encode(value);
+  for (const [name, bytes] of [
+    ["sheet.pdf", text("%PDF-1.7\n%%EOF\n")],
+    ["plan.dxf", text("  0\nSECTION\n  2\nENTITIES\n  0\nENDSEC\n  0\nEOF\n")],
+    ["plan.dwg", text("AC1032\0\0\0\0\0\0\0\0\0\0")],
+    ["model.skp", new Uint8Array([0xff, 0xfe, 0xff, 0x0e, ...text("SketchUp Model")])],
+  ] as const)
+    assert.equal(
+      await codeOf(toProcessableFile(new File([bytes], name, { type: "" }))),
+      "drawing",
+      name,
+    );
+});
+
+test("an image taken out of a PDF passes the same size gate as a dropped image", async () => {
+  const { jpegHead } = await import("./fixtures/raster-heads.ts");
+  const pdf = (jpeg: number[]) =>
+    new File(
+      [
+        "%PDF-1.4\n1 0 obj\n<< /Type /XObject /Subtype /Image /Filter /DCTDecode >>\nstream\n",
+        new Uint8Array(jpeg),
+        "\nendstream\nendobj\n%%EOF\n",
+      ],
+      "sheet.pdf",
+      { type: "application/pdf" },
+    );
+  // A few hundred bytes of PDF carrying a JPEG that declares 60000×60000.
+  const tooLarge = await codeOf(toProcessableFile(pdf(jpegHead(60000, 60000))));
+  assert.equal(tooLarge, "memory");
+  const small = await toProcessableFile(pdf(jpegHead(640, 480)));
+  assert.equal(small.type, "image/jpeg");
+  assert.equal(small.name, "sheet.jpg");
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createDeflate } from "node:zlib";
 import { test } from "node:test";
-import { rasterizeCad } from "./cad.ts";
+import { CAD_MAX_TEXT, rasterizeCad, stripMtext } from "./cad.ts";
 
 /*
  * Hostile drawings run in a child process with a 512 MB heap so a regression
@@ -206,4 +206,66 @@ test("a valid DXF with a LINE and a CIRCLE still rasterises to a 1600 px PNG", a
   } finally {
     delete scope.document;
   }
+});
+
+/** The regular expressions stripMtext replaced, kept here as the reference for ordinary text. */
+const legacyStrip = (value: string) =>
+  value
+    .replace(/\\P/g, " ")
+    .replace(/\{\\[^;]+;/g, "")
+    .replace(/\}/g, "")
+    .replace(/\\[A-Za-z][^;]*;/g, "")
+    .trim();
+
+test("MTEXT formatting is removed exactly as before for ordinary labels", () => {
+  for (const label of [
+    "Plain label",
+    "Line one\\PLine two",
+    "{\\fArial|b1|i0|c0|p34;Kitchen}",
+    "{\\H2.5x;Big} small",
+    "\\A1;Centred",
+    "{\\C1;Red} and {\\C5;blue}\\Pnext",
+    "{\\fSimplex|b0|i0|c0|p34;\\H0.7x;\\W0.8;Room 101}",
+    "50% {\\Q15;oblique}",
+    "{\\P}",
+    "}}{{",
+    "",
+  ])
+    assert.equal(stripMtext(label), legacyStrip(label), JSON.stringify(label));
+});
+
+test("MTEXT clean-up is linear and bounded on openers that never close", () => {
+  // 200,000 "{\\" with no ";" took the old expressions hours; this is one pass over a slice.
+  for (const hostile of ["{\\".repeat(200_000), "\\A".repeat(200_000), "x".repeat(2_000_000)]) {
+    const started = process.cpuUsage();
+    const out = stripMtext(hostile);
+    const cpu = process.cpuUsage(started);
+    assert.ok((cpu.user + cpu.system) / 1000 < 50, `${hostile.slice(0, 4)}… took too long`);
+    assert.ok(out.length <= CAD_MAX_TEXT);
+  }
+});
+
+test("a block of long MTEXT inserted thousands of times stays within the drawing budget", () => {
+  const label = "{\\".repeat(2000);
+  const blocks =
+    pair(0, "BLOCK") +
+    pair(8, "0") +
+    pair(2, "T") +
+    pair(70, 0) +
+    pair(10, 0) +
+    pair(20, 0) +
+    pair(30, 0) +
+    pair(3, "T") +
+    pair(0, "MTEXT") +
+    pair(8, "0") +
+    pair(10, 0) +
+    pair(20, 0) +
+    pair(30, 0) +
+    pair(40, 1) +
+    pair(1, label) +
+    pair(0, "ENDBLK") +
+    pair(8, "0");
+  const entities = Array.from({ length: 10_000 }, (_, i) => insert("T", i)).join("");
+  // Each visit is charged by the label's length, so this ends as "too complex", quickly.
+  assert.equal(runHostile("labels.dxf", dxf(entities, blocks)), "CutoutError:drawing");
 });

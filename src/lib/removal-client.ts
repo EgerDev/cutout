@@ -4,7 +4,7 @@
  * page for seconds while its edges are cleaned. Falls back to the main-thread
  * engine everywhere else, and after a worker failure.
  */
-import type { ConsumerProgress, removeBackgroundLocal } from "./engine.ts";
+import type { ConsumerProgress, refineWithUserCrops, removeBackgroundLocal } from "./engine.ts";
 import type { RemovalMode, SubjectBox } from "./editor/model.ts";
 import { readEnv } from "./device.ts";
 import { CutoutError, failureCode } from "./errors.ts";
@@ -16,6 +16,7 @@ import {
   requiresWasmContext,
   readGpuFailure,
   rememberGpuFailure,
+  removalFailureGeneration,
 } from "./removal-provider.ts";
 import type { RemovalFaultProvenance, RemovalProvenance } from "./removal-runtime.ts";
 
@@ -33,7 +34,7 @@ let next = 1;
 const pending = new Map<number, Pending>();
 /** Jobs the worker is still running, including ones whose caller already cancelled: a
  *  cancel cannot stop a model download, and releasing the worker then threw it away. */
-const inFlight = new Set<number>();
+const inFlight = new Map<number, number>();
 let activityTimer: ReturnType<typeof setTimeout> | undefined;
 const INACTIVITY_MS = 120_000;
 function touch() {
@@ -65,7 +66,7 @@ let workerSlow = false;
  *  and the worker model never coexist (Q5). */
 let retireWhenIdle = false;
 /** Set once WebGPU failed inside a worker; later workers skip it from the start. */
-let workerGpuFailed = false;
+let workerGpuFailureGeneration: number | undefined;
 /** A loaded model pins ~2 GB of WASM heap (on WebGPU too: its shape ops run on the
  *  CPU) plus its GPU buffers until the worker ends. Free it after a minute idle, or
  *  a few seconds once the tab is hidden. The cached model reloads. */
@@ -172,6 +173,7 @@ function getWorker(): Worker | null {
     ) => {
       if (worker !== attached) return;
       const data = event.data;
+      const generation = inFlight.get(data.id);
       if (inFlight.has(data.id)) {
         if (data.type !== "progress") inFlight.delete(data.id);
         // The queue shares one execution lane. Its active job keeps every waiter
@@ -183,7 +185,8 @@ function getWorker(): Worker | null {
       if (!entry) {
         // Cancellation already settled the caller, but a dead realm must still be retired.
         if (data.type === "error" && requiresFreshRemovalContext(data)) {
-          if (requiresWasmContext(data)) workerGpuFailed = true;
+          if (requiresWasmContext(data) && generation === removalFailureGeneration)
+            workerGpuFailureGeneration = generation;
           dropWorker(
             Object.assign(new Error(data.message), {
               code: data.code,
@@ -215,7 +218,8 @@ function getWorker(): Worker | null {
                 failureKind: data.failureKind,
               });
         if (requiresFreshRemovalContext(error)) {
-          if (requiresWasmContext(error)) workerGpuFailed = true;
+          if (requiresWasmContext(error) && generation === removalFailureGeneration)
+            workerGpuFailureGeneration = generation;
           dropWorker(error, true);
         }
         entry.reject(error);
@@ -252,7 +256,6 @@ function call<T>(
   if (!first) return null;
   return first.catch(async (error: unknown) => {
     if (!canRespawn(error) || signal?.aborted) throw error;
-    if (requiresWasmContext(error)) workerGpuFailed = true;
     const retry = callOnce<T>(message, signal, onProgress);
     if (!retry) throw error;
     return retry;
@@ -284,14 +287,15 @@ function callOnce<T>(
       reject(new DOMException("Aborted", "AbortError"));
     };
     signal?.addEventListener("abort", abort, { once: true });
-    inFlight.add(id);
+    inFlight.set(id, removalFailureGeneration);
     if (inFlight.size === 1) touch();
     try {
       w.postMessage({
         ...message,
         id,
         env: readEnv(),
-        noWebgpu: workerGpuFailed || readGpuFailure(),
+        noWebgpu: workerGpuFailureGeneration === removalFailureGeneration || readGpuFailure(),
+        failureGeneration: removalFailureGeneration,
       });
     } catch (error) {
       // Never sent (a value that cannot be cloned): no reply will come to clear the job, and
@@ -360,8 +364,12 @@ export async function removeBackgroundAuto(
     onProgress?: (progress: ConsumerProgress) => void;
   } = {},
 ): Promise<RemovalResult> {
+  const generation = removalFailureGeneration;
   const viaWorker = call<
-    RemovalResult & { workerHadGpu?: boolean; provenance?: RemovalProvenance }
+    RemovalResult & {
+      workerHadGpu?: boolean;
+      provenance?: RemovalProvenance | RemovalFaultProvenance;
+    }
   >({ type: "run", file, mode: options.mode ?? "auto" }, options.signal, options.onProgress);
   if (viaWorker) {
     try {
@@ -373,11 +381,11 @@ export async function removeBackgroundAuto(
       // main thread, freezing it on every later cut.
       // A worker whose WebGPU failed stays: the page shares that GPU. Only a GPU the
       // engine found broken (not a one-off failure) is skipped by later workers.
-      if (result.webgpuBroken) {
-        workerGpuFailed = true;
+      if (result.webgpuBroken && generation === removalFailureGeneration) {
+        workerGpuFailureGeneration = generation;
         // The page skips this GPU too for the rest of the session; a mask judged from one
         // image is not kept for later visits (E10-S-01).
-        rememberGpuFailure("gpu-mask");
+        rememberGpuFailure();
       }
       if (
         !workerHadGpu &&
@@ -423,17 +431,15 @@ export async function refineCropsAuto(
     signal?: AbortSignal;
     onProgress?: (progress: ConsumerProgress) => void;
   } = {},
-): Promise<Blob> {
-  const viaWorker = call<{ blob: Blob; provenance?: RemovalProvenance }>(
-    { type: "refine", source, base, boxes: [...boxes] },
-    options.signal,
-    options.onProgress,
-  );
+): ReturnType<typeof refineWithUserCrops> {
+  const viaWorker = call<
+    Awaited<ReturnType<typeof refineWithUserCrops>> & { provenance?: RemovalProvenance }
+  >({ type: "refine", source, base, boxes: [...boxes] }, options.signal, options.onProgress);
   if (viaWorker) {
     try {
-      const { blob, provenance } = await viaWorker;
+      const { provenance, ...result } = await viaWorker;
       lastProvenance = provenance;
-      return blob;
+      return result;
     } catch (error) {
       await fallBackToPage(error, options.signal, [source, base]);
     }

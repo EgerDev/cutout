@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { writeFileSync, unlinkSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { appCandidates, e2eUrl } from "../app-url.mjs";
 import { launchChrome } from "../chrome.mjs";
 import { cutoutOrSkip } from "../require-server.mjs";
+import { expectConfirm, waitForCutout } from "./cutout-result.mjs";
 
 async function main(t) {
   const appUrl = await cutoutOrSkip(t, appCandidates("http://127.0.0.1:8081/"));
@@ -12,7 +12,11 @@ async function main(t) {
 
   console.log(`Starting Production Preview and Edge Case E2E Suite against ${appUrl}...`);
 
-  const browser = await launchChrome();
+  assert.ok(
+    (await fetch(appUrl)).headers.has("content-security-policy"),
+    "production CSP is present",
+  );
+  const browser = await launchChrome({ bypassCSP: false });
   // Close on failure too; an open browser keeps the test process (and CI) alive.
   t.after(() => browser.close());
   const context = await browser.newContext({
@@ -20,7 +24,6 @@ async function main(t) {
     viewport: { width: 1280, height: 800 },
   });
   const page = await context.newPage();
-  page.on("dialog", (dialog) => void dialog.accept());
 
   const failedRequests = [];
   page.on("requestfailed", (req) => {
@@ -66,17 +69,15 @@ async function main(t) {
   console.log("\n--- Test 2: Main App Idle View & Format Claims ---");
   await page.goto(e2eUrl(appUrl), { waitUntil: "networkidle" });
 
-  if (!(await page.locator('script[src*="/@vite/client"]').count())) {
-    const ordinary = await context.newPage();
-    await ordinary.addInitScript(() =>
-      Object.defineProperty(navigator, "webdriver", { value: false }),
-    );
-    await ordinary.goto(e2eUrl(appUrl), { waitUntil: "networkidle" });
-    await ordinary.getByRole("button", { name: /keyboard shortcuts/i }).click();
-    await ordinary.getByRole("dialog").waitFor();
-    assert.equal(await ordinary.evaluate(() => "__cutoutTest" in window), false);
-    await ordinary.close();
-  }
+  const ordinary = await context.newPage();
+  await ordinary.addInitScript(() =>
+    Object.defineProperty(navigator, "webdriver", { value: false }),
+  );
+  await ordinary.goto(e2eUrl(appUrl), { waitUntil: "networkidle" });
+  await ordinary.getByRole("button", { name: /keyboard shortcuts/i }).click();
+  await ordinary.getByRole("dialog").waitFor();
+  assert.equal(await ordinary.evaluate(() => "__cutoutTest" in window), false);
+  await ordinary.close();
 
   const headline = await page.textContent(".idle-headline");
   assert.equal(headline?.trim(), "Remove the background.");
@@ -101,32 +102,18 @@ async function main(t) {
   // Test 3: Sample Image Pipeline & WASM Assets
   // -------------------------------------------------------------
   console.log("\n--- Test 3: Sample Image Pipeline & WASM Assets ---");
-  let _wasmLoaded = false;
+  let wasmLoaded = false;
   page.on("response", (res) => {
-    if (res.url().includes(".wasm") && res.status() === 200) {
-      _wasmLoaded = true;
-      console.log("Observed WASM asset load:", res.url().split("/").pop());
-    }
+    if (/\/assets\/ort-wasm[^/]*\.wasm$/.test(res.url()) && res.ok()) wasmLoaded = true;
   });
 
   await page.click("text=Try a sample");
   await page.waitForSelector(".stage-media", { timeout: 10000 });
   console.log("Stage media mounted in Focus Workspace!");
 
-  console.log("Waiting for background removal inference to complete...");
-  await page.waitForSelector('[role="toolbar"]', { timeout: 45000 });
-  console.log("Toolbar appeared! Inference succeeded in production build.");
-
-  await page.waitForFunction(
-    () =>
-      window.__cutoutTest.useWorkspace
-        .getState()
-        .items.find((i) => i.id === window.__cutoutTest.useWorkspace.getState().activeId)
-        ?.status === "done",
-    undefined,
-    { timeout: 60000 },
-  );
-  console.log("Item marked done; workspace dock is live.");
+  const sample = await waitForCutout(page, "sample.jpg");
+  assert.equal(sample.method, "model");
+  assert.ok(wasmLoaded, "the built ONNX runtime WASM asset loaded");
 
   // -------------------------------------------------------------
   // Test 4: Deep Toolbar & Keyboard Shortcuts
@@ -139,10 +126,11 @@ async function main(t) {
   await compareBtn.click();
   const slider = await page.$('.stage-media[role="slider"]');
   assert.ok(slider, "Slider role active during compare");
+  const initialWipe = await slider.getAttribute("aria-valuenow");
   await slider.press("ArrowLeft");
-  let wipeVal = await slider.getAttribute("aria-valuenow");
+  const wipeVal = await slider.getAttribute("aria-valuenow");
   console.log("Compare wipe value after ArrowLeft:", wipeVal);
-  assert.ok(Number(wipeVal) <= 50, "Wipe responds to arrow keys");
+  assert.ok(wipeVal !== null && Number(wipeVal) < Number(initialWipe), "ArrowLeft moves the wipe");
   await compareBtn.click(); // Toggle off
 
   // 4b. Spacebar Hold Peeking
@@ -254,6 +242,8 @@ async function main(t) {
     suggestedFilename.includes("sample-cutout"),
     "Download filename matches format pattern",
   );
+  const exported = await readFile(await download.path());
+  assert.deepEqual([...exported.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
 
   // -------------------------------------------------------------
   // Test 5: Mobile Responsiveness & Bottom Sheet
@@ -285,46 +275,37 @@ async function main(t) {
   // Test 6: Corrupted File Error Handling
   // -------------------------------------------------------------
   console.log("\n--- Test 6: Corrupted File Error Handling ---");
-  const corruptFilePath = resolve("scratch_corrupt.png");
-  writeFileSync(corruptFilePath, Buffer.from("NOT_A_REAL_PNG_FILE_DATA_CORRUPT"));
-  try {
-    const input = await page.$('input[type="file"]');
-    assert.ok(input, "File input exists");
-    await input.setInputFiles(corruptFilePath);
-
-    // Should display role="alert" with error message
-    console.log("Waiting for error notice alert...");
-    await page.waitForSelector('[role="alert"]', { timeout: 10000 });
-    const alertMsg = await page.textContent('[role="alert"] p');
-    console.log("Error notice message:", alertMsg);
-    assert.ok(alertMsg && alertMsg.length > 0, "Alert displays meaningful error message");
-
-    // Click Dismiss button
-    console.log("Testing Dismiss button on error notice...");
-    await page.click('button[aria-label="Dismiss"]');
-    await page.waitForSelector('[role="alert"]', { state: "detached", timeout: 3000 });
-    console.log("Error notice dismissed successfully!");
-  } finally {
-    try {
-      unlinkSync(corruptFilePath);
-    } catch {
-      /* ignore */
-    }
-  }
+  await page
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles({
+      name: "corrupt.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("NOT_A_REAL_PNG_FILE_DATA_CORRUPT"),
+    });
+  const alert = page.getByRole("alert");
+  await alert.waitFor({ timeout: 10_000 });
+  assert.match(await alert.innerText(), /damaged|corrupt|couldn’t (?:open|read|decode)|invalid/i);
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await alert.waitFor({ state: "detached", timeout: 3000 });
 
   // -------------------------------------------------------------
   // Test 7: Escape preserves images; deliberate clear returns to idle
   // -------------------------------------------------------------
   console.log("\n--- Test 7: Escape preserves the workspace ---");
-  const imageCount = await page.evaluate(
-    () => window.__cutoutTest.useWorkspace.getState().items.length,
+  const openImages = () =>
+    page.evaluate(() => window.__cutoutTest.useWorkspace.getState().items.map((item) => item.id));
+  assert.deepEqual(
+    await openImages(),
+    [sample.id],
+    "the corrupt replacement preserved the open image",
   );
   await page.keyboard.press("Escape");
-  assert.equal(
-    await page.evaluate(() => window.__cutoutTest.useWorkspace.getState().items.length),
-    imageCount,
-  );
-  await page.getByRole("button", { name: "Cutout — clear workspace", exact: true }).click();
+  assert.deepEqual(await openImages(), [sample.id], "Escape preserved the open image");
+  await Promise.all([
+    expectConfirm(page, /^Clear this workspace and start over\?/),
+    page.getByRole("button", { name: "Cutout — clear workspace", exact: true }).click(),
+  ]);
   await page.waitForSelector(".idle-headline", { timeout: 3000 });
   const idleHeadline = await page.textContent(".idle-headline");
   assert.equal(idleHeadline?.trim(), "Remove the background.");

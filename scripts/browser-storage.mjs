@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { webkit } from "playwright";
 import { after, before, test as nodeTest } from "node:test";
 import { launchChrome, tolerantTest } from "./chrome.mjs";
+import { defaults } from "../src/lib/editor/model.ts";
 
 // A "… in webkit" test skips if Linux WPE WebKit crashes.
 const test = tolerantTest(nodeTest, (name) => name.endsWith(" in webkit"));
@@ -32,7 +33,7 @@ async function openWorkspace(context) {
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
   await page.goto(new URL("/?e2e", appUrl).href, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Save workspace" }).waitFor();
+  await page.getByRole("button", { name: /^Saved? workspace$/ }).waitFor();
   return page;
 }
 
@@ -45,7 +46,9 @@ test("save, resume and delete touch storage only as far as the user asked", asyn
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   try {
     const page = await openWorkspace(context);
-    await page.waitForLoadState("networkidle");
+    await openDialog(page, "Save workspace");
+    await page.getByText("Local autosave is off.", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
     assert.equal((await databases(page)).includes("cutout-workspace"), false);
 
     const png = await page.evaluate(() => {
@@ -72,7 +75,7 @@ test("save, resume and delete touch storage only as far as the user asked", asyn
     await dialog.getByRole("button", { name: "Enable local autosave" }).click();
     await dialog.getByText("Saved on this device.").waitFor();
     await dialog.getByRole("button", { name: "Pause autosave" }).click();
-    assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), "1");
+    assert.ok(await page.evaluate(() => localStorage.getItem("cutout.saved")));
 
     // A fresh page: the saved copy is found, and resuming leaves autosave off.
     await page.evaluate(() => {
@@ -100,7 +103,7 @@ test("save, resume and delete touch storage only as far as the user asked", asyn
     const flagRow = await second.evaluate(async () => {
       try {
         const provider = await import("/src/lib/removal-provider.ts");
-        provider.rememberGpuFailure("gpu-mask");
+        provider.rememberGpuFailure();
         return provider.readGpuFailure() === true ? "armed" : "flag not set";
       } catch {
         return "no source modules";
@@ -206,15 +209,67 @@ async function poll(page, fn, timeout = 20000) {
   throw new Error("poll timeout");
 }
 
-async function holdForeignWorkspace(page) {
-  const wrapped = await page.evaluate(async () => {
+async function holdLegacyWorkspace(context) {
+  // A v1 tab could never run the current app's v2 reader. A static same-origin document holds v1.
+  const page = await context.newPage();
+  await page.goto(new URL("/favicon.svg", appUrl).href);
+  await page.evaluate(
+    async (settings) => {
+      const source = await (await fetch("/icon-192.png")).blob();
+      const snapshot = {
+        version: 1,
+        savedAt: 1,
+        activeIndex: 0,
+        items: [
+          {
+            source,
+            result: source,
+            name: "legacy.png",
+            width: 192,
+            height: 192,
+            settings,
+          },
+        ],
+      };
+      window.foreignDb = await new Promise((resolve, reject) => {
+        const r = indexedDB.open("cutout-workspace", 1);
+        r.onupgradeneeded = () => r.result.createObjectStore("sessions").put(snapshot, "current");
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      localStorage.setItem("cutout.saved", "1");
+    },
+    { ...defaults, feather: 4 },
+  );
+  return page;
+}
+async function holdForeignWorkspace(context) {
+  const holder = await openWorkspace(context);
+  await holder.evaluate(async () => {
     window.foreignDb = await new Promise((resolve, reject) => {
-      const request = indexedDB.open("cutout-workspace", 1);
-      request.onupgradeneeded = () => request.result.createObjectStore("sessions");
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      const r = indexedDB.open("cutout-workspace");
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
     });
-    localStorage.setItem("cutout.saved", "1");
+  });
+  return holder;
+}
+
+async function confirmDeletion(page, button) {
+  const accepted = page.waitForEvent("dialog").then(async (question) => {
+    assert.equal(question.type(), "confirm");
+    assert.match(question.message(), /Delete the saved workspace from this device/);
+    await question.accept();
+  });
+  await button.click();
+  await accepted;
+}
+
+const blockedDelete =
+  "Could not delete the saved workspace yet. Close other Cutout tabs to finish deleting it.";
+
+async function trackDeletes(page) {
+  const wrapped = await page.evaluate(() => {
     window.nativeEvents = [];
     let n = 0;
     // WebKit may replace the IDBFactory instance; wrap the prototype so page calls are counted.
@@ -243,14 +298,11 @@ async function addGraphic(page) {
     ctx.fillStyle = "black";
     ctx.fillRect(8, 8, 16, 16);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve));
-    window.__cutoutTest.useWorkspace
+    await window.__cutoutTest.useWorkspace
       .getState()
       .receiveFiles([new File([blob], "graphic.png", { type: "image/png" })]);
   });
-  await poll(page, () => {
-    const state = window.__cutoutTest.useWorkspace.getState();
-    return state.items.length >= 1 && Boolean(state.settings[state.items[0].id]);
-  });
+  await poll(page, () => window.__cutoutTest.useWorkspace.getState().items[0]?.status === "done");
 }
 
 async function retryContext(engine) {
@@ -288,35 +340,26 @@ async function retryContext(engine) {
 }
 
 for (const engine of ["chromium", "webkit"]) {
-  test(`blocked storage deletion settles in ${engine}`, async () => {
-    const ownBrowser = engine === "webkit" ? await webkit.launch() : null;
-    const context = await (ownBrowser ?? browser).newContext({
-      viewport: { width: 1280, height: 800 },
-    });
+  test(`deletion queued behind a blocked workspace upgrade settles in ${engine}`, async () => {
+    const launched = await retryContext(engine);
+    const { context } = launched;
     try {
+      const holder = await holdLegacyWorkspace(context);
       const page = await openWorkspace(context);
       const dialog = await openDialog(page, "Save workspace");
-      await dialog.getByText("Local autosave is off.", { exact: true }).waitFor();
-      await page.evaluate(async () => {
-        window.foreignDb = await new Promise((resolve, reject) => {
-          const request = indexedDB.open("cutout-workspace", 1);
-          request.onupgradeneeded = () => request.result.createObjectStore("sessions");
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-        });
-        localStorage.setItem("cutout.saved", "1");
-      });
-      await dialog.getByRole("button", { name: "Clear local workspace data" }).click();
-      await dialog.getByText(/Could not delete the saved workspace/).waitFor({ timeout: 2000 });
-      assert.equal(
-        await dialog.getByRole("button", { name: "Clear local workspace data" }).isEnabled(),
-        true,
-      );
+      await dialog.getByText("Close other Cutout tabs and try again.", { exact: true }).waitFor();
+      const clear = dialog.getByRole("button", { name: "Clear local workspace data" });
+      await confirmDeletion(page, clear);
+      await dialog.getByText(blockedDelete, { exact: true }).waitFor({ timeout: 2000 });
+      assert.equal(await clear.isEnabled(), true);
       assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), "1");
-      await page.evaluate(() => window.foreignDb.close());
+      await holder.close();
+      await dialog
+        .getByText("Saved workspace deleted. Autosave is off.", { exact: true })
+        .waitFor();
+      assert.equal((await databases(page)).includes("cutout-workspace"), false);
     } finally {
-      await context.close();
-      await ownBrowser?.close();
+      await launched.close();
     }
   });
 
@@ -326,50 +369,38 @@ for (const engine of ["chromium", "webkit"]) {
       const page = await openWorkspace(launched.context);
       await addGraphic(page);
       const dialog = await openDialog(page, "Save workspace");
-      await dialog.getByText("Local autosave is off.", { exact: true }).waitFor();
-      await holdForeignWorkspace(page);
-      const clear = dialog.getByRole("button", { name: "Clear local workspace data" });
-      await clear.click();
-      await dialog.getByText(/Could not delete the saved workspace/).waitFor({ timeout: 2000 });
-      assert.equal(await clear.isEnabled(), true);
-      assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), "1");
-
-      await clear.click();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      assert.equal(
-        await clear.isEnabled(),
-        true,
-        "Retry must settle promptly while a foreign holder still blocks the earlier native delete request",
+      await dialog.getByRole("button", { name: "Enable local autosave" }).click();
+      await dialog.getByText("Saved on this device.", { exact: true }).waitFor();
+      const receipt = await page.evaluate(() => localStorage.getItem("cutout.saved"));
+      assert.ok(receipt);
+      const holder = await holdForeignWorkspace(launched.context);
+      await trackDeletes(page);
+      const remove = dialog.getByRole("button", { name: "Delete saved workspace" });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await confirmDeletion(page, remove);
+        await dialog.getByText(blockedDelete, { exact: true }).waitFor({ timeout: 2000 });
+        await remove.click({ trial: true, timeout: 2000 });
+        assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), receipt);
+      }
+      const events = await page.evaluate(() => [...window.nativeEvents]);
+      assert.deepEqual(
+        events,
+        ["request1", "blocked1"],
+        "retry must not queue a second native delete",
       );
-      assert.match(
-        await dialog.getByRole("status").innerText(),
-        /Could not delete the saved workspace/,
-      );
-      assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), "1");
-      const duringHold = JSON.parse(await page.evaluate(() => JSON.stringify(window.nativeEvents)));
-      assert.equal(duringHold.filter((event) => event.startsWith("request")).length, 1);
-      assert.ok(duringHold.includes("blocked1"));
-      assert.equal(
-        await dialog.getByRole("button", { name: "Enable local autosave" }).isEnabled(),
-        true,
-      );
-
-      await page.evaluate(() => window.foreignDb.close());
-      await poll(page, () => window.nativeEvents.includes("success1"), 5000);
-
-      await clear.click();
+      await holder.close();
       await dialog
         .getByText("Saved workspace deleted. Autosave is off.", { exact: true })
-        .waitFor({ timeout: 5000 });
+        .waitFor();
       assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), null);
 
       await dialog.getByRole("button", { name: "Enable local autosave" }).click();
       await dialog.getByText("Saved on this device.", { exact: true }).waitFor();
-      assert.equal(await page.evaluate(() => localStorage.getItem("cutout.saved")), "1");
+      assert.ok(await page.evaluate(() => localStorage.getItem("cutout.saved")));
       assert.equal(
         await page.evaluate(async () => {
           const db = await new Promise((resolve, reject) => {
-            const request = indexedDB.open("cutout-workspace", 1);
+            const request = indexedDB.open("cutout-workspace");
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
           });
@@ -378,8 +409,16 @@ for (const engine of ["chromium", "webkit"]) {
             get.onsuccess = () => resolve(get.result);
             get.onerror = () => reject(get.error);
           });
+          const part = await new Promise((resolve, reject) => {
+            const get = db
+              .transaction("sessions")
+              .objectStore("sessions")
+              .get(value.items[0].source);
+            get.onsuccess = () => resolve(get.result);
+            get.onerror = () => reject(get.error);
+          });
           db.close();
-          return value?.items?.[0]?.source instanceof Blob;
+          return part instanceof Blob;
         }),
         true,
         "subsequent save must store a real image Blob",
@@ -396,3 +435,108 @@ for (const engine of ["chromium", "webkit"]) {
     }
   });
 }
+
+test("a settings-only autosave reuses stored pixels and brush data", async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await openWorkspace(context);
+    await addGraphic(page);
+    const dialog = await openDialog(page, "Save workspace");
+    await dialog.getByRole("button", { name: "Enable local autosave" }).click();
+    await dialog.getByText("Saved on this device.", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.writtenKeys = [];
+      const original = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.name === "sessions") window.writtenKeys.push(key);
+        return original.call(this, value, key);
+      };
+      window.__cutoutTest.useWorkspace.getState().changeEdit({ feather: 6 });
+    });
+    await dialog.getByText("Saved on this device.", { exact: true }).waitFor();
+    const keys = await page.evaluate(() => window.writtenKeys);
+    assert.equal(keys.filter((key) => key.startsWith("part:")).length, 0);
+    assert.ok(keys.includes("current"));
+    await page.reload();
+    const restored = await openDialog(page, "Saved workspace");
+    await restored.getByRole("button", { name: "Resume saved workspace" }).click();
+    await page.waitForFunction(() => {
+      const s = window.__cutoutTest.useWorkspace.getState();
+      return s.settings[s.activeId]?.feather === 6 && s.items[0]?.resultBlob?.size > 0;
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("cancelling clear after a saved workspace fails to load retains the stored bytes", async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await openWorkspace(context);
+    await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open("cutout-workspace");
+        r.onupgradeneeded = () => r.result.createObjectStore("sessions");
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      const tx = db.transaction("sessions", "readwrite");
+      tx.objectStore("sessions").put({ unsupported: true }, "current");
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = reject;
+      });
+      db.close();
+      localStorage.setItem("cutout.saved", "1");
+    });
+    await page.reload();
+    const dialog = await openDialog(page, "Save workspace");
+    await dialog.getByText(/This saved workspace cannot be restored/).waitFor();
+    const decision = page.waitForEvent("dialog").then((question) => {
+      assert.match(question.message(), /Delete the saved workspace/);
+      return question.dismiss();
+    });
+    await dialog.getByRole("button", { name: "Clear local workspace data" }).click();
+    await decision;
+    await page.reload();
+    await openDialog(page, "Save workspace");
+    await page.getByText(/This saved workspace cannot be restored/).waitFor();
+  } finally {
+    await context.close();
+  }
+});
+
+test("an existing v1 database preserves its workspace and rejects the old writer after upgrade", async () => {
+  const context = await browser.newContext();
+  try {
+    const holder = await holdLegacyWorkspace(context);
+    await holder.close();
+    const page = await openWorkspace(context);
+    const dialog = await openDialog(page, "Saved workspace");
+    await dialog.getByRole("button", { name: "Resume saved workspace" }).click();
+    await page.waitForFunction(() => {
+      const s = window.__cutoutTest.useWorkspace.getState();
+      return (
+        s.items[0]?.name === "legacy.png" &&
+        s.settings[s.activeId]?.feather === 4 &&
+        s.items[0].resultBlob?.size > 0
+      );
+    });
+    assert.equal(
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const r = indexedDB.open("cutout-workspace", 1);
+            r.onerror = () => resolve(r.error.name);
+            r.onsuccess = () => {
+              r.result.close();
+              resolve("opened");
+            };
+          }),
+      ),
+      "VersionError",
+    );
+  } finally {
+    await context.close();
+  }
+});

@@ -1,5 +1,5 @@
 import { CutoutError, MEMORY_COPY } from "./errors.ts";
-import { sniffImage } from "./formats.ts";
+import { sniffImage, sniffRasterType } from "./formats.ts";
 import { PROCESS_PIXEL_BUDGET, PROCESS_SIDE_LIMIT } from "./limits.ts";
 
 const HEIC_TYPE = /heic|heif|hif/i;
@@ -128,18 +128,25 @@ export function declaresTooMuch(size: Size, limits: Limits) {
   return size.width * size.height > pixels || side > 2 * limits.side;
 }
 
-/** Refuses oversized headers before decoding; TIFF retains its strict worker pixel budget. */
+/** Refuses oversized headers before decoding; TIFF retains its strict worker pixel budget.
+ *  Fails closed: bytes that sniff as any raster format must declare a size this can read,
+ *  and a file whose first bytes cannot be read is refused too. SVG and other non-raster
+ *  input passes on to its own bounded path. */
 export async function assertDecodableSize(blob: Blob, limits: Limits) {
-  if (sniffImage(await blobHeader(blob, 4).catch(() => new Uint8Array())) === "tiff") {
+  let head: Uint8Array;
+  try {
+    head = await blobHeader(blob, 64);
+  } catch {
+    throw unreadableSize();
+  }
+  if (sniffImage(head) === "tiff") {
     // TIFF has a stricter worker pixel budget. Apply its IFD-only guard before the
     // shared ingest/background/restore gate can expose a source to native decoders.
     const { tiffDimensions, assertTiffWithinBudget, assertTiffFileSize } =
       await import("./tiff.ts");
     assertTiffFileSize(blob.size);
-    const size = await blob
-      .arrayBuffer()
-      .then(tiffDimensions)
-      .catch(() => null);
+    const size = await tiffDimensions(blob).catch(() => null);
+    // An unreadable size is refused: Safari would otherwise measure the file by decoding it.
     assertTiffWithinBudget(size, limits.pixels);
     if (size && declaresTooMuch(size, limits)) throw new CutoutError("memory", MEMORY_COPY);
     return;
@@ -148,6 +155,9 @@ export async function assertDecodableSize(blob: Blob, limits: Limits) {
     if (error instanceof CutoutError) throw error;
     return null;
   });
+  // A raster whose size cannot be read is not left to the decoder to measure: an icon entry
+  // can hold a PNG of any size, and a damaged header can hide one.
+  if (!size && sniffRasterType(head)) throw unreadableSize();
   if (size && declaresTooMuch(size, limits)) throw new CutoutError("memory", MEMORY_COPY);
 }
 
@@ -155,8 +165,8 @@ const sized = (width: number, height: number): Size | null =>
   width >= 1 && height >= 1 ? { width, height } : null;
 
 /** The size an image's header declares, read without decoding; null when the container is
- *  unknown. PNG, JPEG, WebP, GIF, BMP and HEIF/AVIF; TIFF uses its IFD-only guard
- *  in assertDecodableSize. */
+ *  unknown. PNG, JPEG, WebP, GIF, BMP, HEIF/AVIF, ICO/CUR and JPEG XL; TIFF uses its
+ *  IFD-only guard in assertDecodableSize. */
 async function declaredSize(blob: Blob): Promise<Size | null> {
   const head = await blobHeader(blob, 64);
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
@@ -170,6 +180,8 @@ async function declaredSize(blob: Blob): Promise<Size | null> {
   if (ascii(0, "GIF8")) return gifSize(blob);
   if (ascii(0, "BM")) return bmpSize(head);
   if (ascii(4, "ftyp")) return heifSize(blob);
+  if (isIcon(head)) return iconSize(blob);
+  if (isJxl(head)) return jxlSize(blob);
   return null;
 }
 
@@ -217,7 +229,14 @@ async function jpegSize(file: Blob): Promise<{ width: number; height: number } |
       pos += 1;
       continue;
     }
-    if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+    // FF 00 is a stuffed zero, not a marker: libjpeg skips it and keeps scanning, so reading
+    // a length here would jump into the next segment and could land on a decoy frame header.
+    if (
+      marker === 0x00 ||
+      marker === 0xd8 ||
+      (marker >= 0xd0 && marker <= 0xd7) ||
+      marker === 0x01
+    ) {
       pos += 2;
       continue;
     }
@@ -332,6 +351,119 @@ export async function gifSize(blob: Blob): Promise<Size | null> {
   }
 }
 
+/** ICONDIR (reserved 0, type 1 icon or 2 cursor), as sniffRasterType accepts it. */
+function isIcon(head: Uint8Array) {
+  return head[0] === 0 && head[1] === 0 && (head[2] === 1 || head[2] === 2) && head[3] === 0;
+}
+
+/** A bare JPEG XL codestream, or its ISO-BMFF container's signature box. */
+function isJxl(head: Uint8Array) {
+  if (head[0] === 0xff && head[1] === 0x0a) return true;
+  return String.fromCharCode(...head.subarray(4, 12)) === "JXL \r\n\x87\n";
+}
+
+/** Icon directory entries read; real icons have a handful. */
+const ICON_MAX_ENTRIES = 256;
+
+/** ICO/CUR: the largest image any entry holds, from the entry's own PNG IHDR or DIB header.
+ *  The directory's width and height bytes stop at 256 and are not what decoders allocate. */
+async function iconSize(blob: Blob): Promise<Size | null> {
+  const head = await blobHeader(blob, 6);
+  if (head.length < 6) return null;
+  const count = head[4]! | (head[5]! << 8);
+  if (count < 1 || count > ICON_MAX_ENTRIES) return null;
+  const directory = await blobHeader(blob, 6 + 16 * count);
+  if (directory.length < 6 + 16 * count) return null;
+  const entries = new DataView(directory.buffer, directory.byteOffset, directory.byteLength);
+  let width = 0;
+  let height = 0;
+  for (let k = 0; k < count; k++) {
+    const offset = entries.getUint32(6 + 16 * k + 12, true);
+    const image = new Uint8Array(await blob.slice(offset, offset + 26).arrayBuffer());
+    const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
+    let size: Size | null = null;
+    if (image.length >= 24 && sniffImage(image) === "png")
+      size = sized(view.getUint32(16), view.getUint32(20));
+    else if (image.length >= 8 && view.getUint32(0, true) === 12)
+      // BITMAPCOREHEADER; an icon's DIB height counts the AND mask too.
+      size = sized(view.getUint16(4, true), Math.ceil(view.getUint16(6, true) / 2));
+    else if (image.length >= 12 && view.getUint32(0, true) >= 40)
+      size = sized(
+        Math.abs(view.getInt32(4, true)),
+        Math.ceil(Math.abs(view.getInt32(8, true)) / 2),
+      );
+    if (!size) return null;
+    // Each axis's largest: a decoder may pick any entry.
+    width = Math.max(width, size.width);
+    height = Math.max(height, size.height);
+  }
+  return sized(width, height);
+}
+
+/** JPEG XL: the codestream's SizeHeader (ISO/IEC 18181-1 §D.2), from a bare codestream or the
+ *  container's first 'jxlc' or 'jxlp' box. */
+async function jxlSize(blob: Blob): Promise<Size | null> {
+  const head = await blobHeader(blob, 16);
+  if (head[0] === 0xff && head[1] === 0x0a) return jxlSizeHeader(head);
+  for (let at = 0, boxes = 0; at + 8 <= blob.size; boxes++) {
+    if (boxes >= 64) return null;
+    const header = new DataView(await blob.slice(at, at + 16).arrayBuffer());
+    const box = boxesIn(header, 0, blob.size - at).next().value;
+    if (!box) return null;
+    if (box.type === "jxlc" || box.type === "jxlp") {
+      // A partial codestream box starts with its 4-byte sequence index.
+      const start = at + box.start + (box.type === "jxlp" ? 4 : 0);
+      const code = new Uint8Array(
+        await blob.slice(start, Math.min(at + box.end, start + 16)).arrayBuffer(),
+      );
+      return code[0] === 0xff && code[1] === 0x0a ? jxlSizeHeader(code) : null;
+    }
+    at += box.end;
+  }
+  return null;
+}
+
+/** Reads the SizeHeader after the 0xFF0A signature. Bits are packed least significant first. */
+export function jxlSizeHeader(code: Uint8Array): Size | null {
+  let bit = 16;
+  const bits = (n: number) => {
+    let value = 0;
+    for (let i = 0; i < n; i++, bit++) {
+      const byte = code[bit >> 3];
+      if (byte === undefined) throw new RangeError("short");
+      value += ((byte >> (bit & 7)) & 1) * 2 ** i;
+    }
+    return value;
+  };
+  // U32(BitsOffset(9, 1), BitsOffset(13, 1), BitsOffset(18, 1), BitsOffset(30, 1))
+  const dimension = () => 1 + bits([9, 13, 18, 30][bits(2)]!);
+  try {
+    const small = bits(1) === 1;
+    const height = small ? (bits(5) + 1) * 8 : dimension();
+    const ratio = bits(3);
+    const width =
+      ratio === 0
+        ? small
+          ? (bits(5) + 1) * 8
+          : dimension()
+        : Math.floor((height * JXL_RATIOS[ratio - 1]![0]) / JXL_RATIOS[ratio - 1]![1]);
+    return sized(width, height);
+  } catch {
+    return null;
+  }
+}
+
+/** Fixed aspect ratios 1–7 (width : height). */
+const JXL_RATIOS = [
+  [1, 1],
+  [12, 10],
+  [4, 3],
+  [3, 2],
+  [16, 9],
+  [5, 4],
+  [2, 1],
+] as const;
+
 /** The most of a 'meta' box read; item properties come well within it. */
 const HEIF_META_BYTES = 4_000_000;
 
@@ -339,34 +471,91 @@ const unreadableSize = () =>
   new CutoutError("memory", "This image's size could not be checked safely. Try a simpler export.");
 
 /** HEIC/AVIF: the largest 'ispe' in meta → iprp → ipco (the full image; the others are
- *  tiles, thumbnails or auxiliary images). Top-level boxes are skipped by their headers, so
- *  an 'mdat' before 'meta', of any size, is never read. */
+ *  tiles, thumbnails or auxiliary images), and for an image sequence (animated AVIF) the
+ *  largest track header in moov, which a decoder plays instead of the still. Top-level boxes
+ *  are skipped by their headers, so an 'mdat' of any size, before or after, is never read. */
 async function heifSize(blob: Blob): Promise<Size | null> {
-  for (let at = 0, boxes = 0; at + 8 <= blob.size; boxes++) {
-    if (boxes >= 64) throw unreadableSize();
+  let still: Size | null | undefined;
+  let tracks: Size | null | undefined;
+  for (
+    let at = 0, boxes = 0;
+    at + 8 <= blob.size && (still === undefined || tracks === undefined);
+    boxes++
+  ) {
+    if (boxes >= 64) {
+      // Many top-level boxes (fragments) after a still or a sequence: what was found stands.
+      if (still !== undefined || tracks !== undefined) break;
+      throw unreadableSize();
+    }
     const header = new DataView(await blob.slice(at, at + 16).arrayBuffer());
     const box = boxesIn(header, 0, blob.size - at).next().value;
-    if (!box) return null;
-    if (box.type === "meta") {
-      if (box.end > HEIF_META_BYTES) throw unreadableSize();
-      const end = at + box.end;
-      const meta = new DataView(await blob.slice(at + box.start, end).arrayBuffer());
-      // 'meta' is a full box: 4 bytes of version and flags come before its children.
-      const iprp = find(meta, 4, meta.byteLength, "iprp");
-      const ipco = iprp && find(meta, iprp.start, iprp.end, "ipco");
-      if (!ipco) return null;
-      let largest: Size | null = null;
-      for (const property of boxesIn(meta, ipco.start, ipco.end)) {
-        if (property.type !== "ispe" || property.end - property.start < 12) continue;
-        const size = sized(meta.getUint32(property.start + 4), meta.getUint32(property.start + 8));
-        if (size && (!largest || size.width * size.height > largest.width * largest.height))
-          largest = size;
-      }
-      return largest;
-    }
+    if (!box) break;
+    if (box.type === "meta" && still === undefined) still = await metaSize(blob, at, box);
+    if (box.type === "moov" && tracks === undefined)
+      tracks = await trackSize(blob, at + box.start, at + box.end);
     at += box.end;
   }
-  return null;
+  if (still === null || tracks === null) return null;
+  if (!still) return tracks ?? null;
+  if (!tracks) return still;
+  return {
+    width: Math.max(still.width, tracks.width),
+    height: Math.max(still.height, tracks.height),
+  };
+}
+
+async function metaSize(blob: Blob, at: number, box: { start: number; end: number }) {
+  if (box.end > HEIF_META_BYTES) throw unreadableSize();
+  const meta = new DataView(await blob.slice(at + box.start, at + box.end).arrayBuffer());
+  // 'meta' is a full box: 4 bytes of version and flags come before its children.
+  const iprp = find(meta, 4, meta.byteLength, "iprp");
+  const ipco = iprp && find(meta, iprp.start, iprp.end, "ipco");
+  if (!ipco) return null;
+  let largest: Size | null = null;
+  for (const property of boxesIn(meta, ipco.start, ipco.end)) {
+    if (property.type !== "ispe" || property.end - property.start < 12) continue;
+    const size = sized(meta.getUint32(property.start + 4), meta.getUint32(property.start + 8));
+    if (size && (!largest || size.width * size.height > largest.width * largest.height))
+      largest = size;
+  }
+  return largest;
+}
+
+/** The largest 'tkhd' width and height (16.16 fixed point) of moov's tracks, reading only box
+ *  headers and the track headers themselves; null when a track's header cannot be read,
+ *  undefined when no track has a picture. */
+async function trackSize(blob: Blob, start: number, end: number): Promise<Size | null | undefined> {
+  let width = 0;
+  let height = 0;
+  for (const trak of await childBoxes(blob, start, end)) {
+    if (trak.type !== "trak") continue;
+    const tkhd = (await childBoxes(blob, trak.start, trak.end)).find((box) => box.type === "tkhd");
+    if (!tkhd) return null;
+    const payload = new DataView(
+      await blob.slice(tkhd.start, Math.min(tkhd.end, tkhd.start + 96)).arrayBuffer(),
+    );
+    // Version 0 and 1 differ in their time fields; width and height close the box.
+    const offset = payload.byteLength > 0 && payload.getUint8(0) === 1 ? 88 : 76;
+    if (payload.byteLength < offset + 8) return null;
+    width = Math.max(width, Math.ceil(payload.getUint32(offset) / 65536));
+    height = Math.max(height, Math.ceil(payload.getUint32(offset + 4) / 65536));
+  }
+  // A sequence with no visual track has nothing more to show than its still.
+  return width || height ? sized(width, height) : undefined;
+}
+
+/** Child box headers between two absolute offsets, read 16 bytes at a time. */
+async function childBoxes(blob: Blob, start: number, end: number) {
+  const boxes: Array<{ type: string; start: number; end: number }> = [];
+  for (let at = start; at + 8 <= end;) {
+    if (boxes.length >= 64) throw unreadableSize();
+    const header = new DataView(await blob.slice(at, at + 16).arrayBuffer());
+    const box = boxesIn(header, 0, end - at).next().value;
+    if (!box) break;
+    boxes.push({ type: box.type, start: at + box.start, end: at + box.end });
+    at += box.end;
+  }
+  return boxes;
 }
 
 const find = (view: DataView, start: number, end: number, type: string) =>

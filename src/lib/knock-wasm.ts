@@ -46,6 +46,8 @@ export function knockPaperWasm(
   const r = Math.round(field.r);
   const g = Math.round(field.g);
   const b = Math.round(field.b);
+  // The integer kernel must use the same field as stripPaper at its cutoff.
+  if (r !== field.r || g !== field.g || b !== field.b) return;
   const bytes = width * height * 4;
   const aligned = simd ? bytes & ~15 : 0;
   if (simd && aligned) {

@@ -178,17 +178,18 @@ export function downloadActions(
           );
           if (!current()) return;
           const blob = encoded.blob;
-          if (!encoded.metTarget) {
-            set({
-              errorMessage: "The target is too small. Increase the target size and try again.",
-            });
-            return;
-          }
           if (!blob) {
             set({ errorMessage: messageFor("export") });
             return;
           }
           output = settings.stripMetadata ? await wait(stripExportMetadata(blob)) : blob;
+          if (!current()) return;
+          if (settings.targetKB !== null && output.size > settings.targetKB * 1000) {
+            set({
+              errorMessage: "The target is too small. Increase the target size and try again.",
+            });
+            return;
+          }
         } catch (error) {
           if (current()) set({ errorMessage: exportMessage(error) });
           return;
@@ -254,9 +255,11 @@ export function downloadActions(
         });
         const svg = await vectorizeBlob(matte.blob ?? (await matte.encode()), { colors: 16 });
         if (generation !== runtime.job || get().activeId !== item.id) return;
-        if (!downloadBlob(svg, resultFilename(item.name, "svg")))
-          set({ errorMessage: messageFor("download") });
-        else savedResult(item, settings);
+        set({
+          errorMessage: downloadBlob(svg, resultFilename(item.name, "svg"))
+            ? null
+            : messageFor("download"),
+        });
       } catch (error) {
         if (generation === runtime.job) set({ errorMessage: exportMessage(error) });
       } finally {

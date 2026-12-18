@@ -1,4 +1,4 @@
-import type { RemovalMethod } from "./engine";
+import type { RemovalMethod, RemovalNote } from "./engine";
 import type { ConsumerProgress } from "./engine";
 import type { BackgroundMode, ExportFormat } from "./formats";
 import type { MetadataReport } from "./metadata";
@@ -18,6 +18,7 @@ export type QueueItem = {
   width: number;
   height: number;
   status: "queued" | "working" | "done" | "error";
+  /** The last attempt can fail or stop while a previous result is still ready. */
   error?: string;
   retryable?: boolean;
   /** Stopped by the user before finishing; cleared when the item runs again. */
@@ -30,7 +31,7 @@ export type QueueItem = {
   /** Set once the source has been upscaled on-device before removal. */
   enhanced?: { scale: number; model: string; device: "webgpu" | "wasm" };
   diagnostics?: RemovalDiagnostics;
-  removalNote?: "clean" | "refined" | "choose";
+  removalNote?: RemovalNote;
 };
 
 /** Published identities, after asynchronous source validation/conversion has finished. */
