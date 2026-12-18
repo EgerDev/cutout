@@ -1,0 +1,49 @@
+.style-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+
+.style-row .edit-label {
+  min-width: 0;
+  margin-block: 0;
+}
+
+.style-row :is(select, input) {
+  min-height: 44px;
+}
+
+.editor-dialog:has(.variant-comparison) {
+  width: min(68rem, calc(100vw - 2rem));
+}
+
+.variant-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-block: 1rem;
+  font-size: 13px;
+}
+
+.variant-comparison figcaption {
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+}
+
+.variant-comparison .checker {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  height: clamp(10rem, min(45vw, 60dvh), 32rem);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  text-align: center;
+}
+
+.variant-comparison canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}

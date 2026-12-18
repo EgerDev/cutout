@@ -18,6 +18,8 @@ function exportsMatteOnly(s: EditSettings) {
     s.background.type === "transparent" &&
     s.preset === "original" &&
     !s.shadow &&
+    !s.sticker &&
+    !s.watermarkPng &&
     s.scale === 100 &&
     s.rotate === 0 &&
     !s.flipX &&

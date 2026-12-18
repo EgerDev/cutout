@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { OfflineApp } from "./offline-app";
+import { offlineModels, type OfflineModels } from "@/lib/offline-models";
 import { classifyError } from "@/lib/errors";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,6 +45,7 @@ const TIMEOUT_NOTE = "That took too long. Try again.";
  */
 export function ModelsPanel({ compact = false }: { readonly compact?: boolean }) {
   const [status, setStatus] = useState<ModelStatus[] | null>(null);
+  const [verified, setVerified] = useState<OfflineModels | null | undefined>();
   const [cacheUnavailable, setCacheUnavailable] = useState(false);
   const [storage, setStorage] = useState<{
     usage: number;
@@ -83,6 +86,21 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
   useEffect(() => {
     void refresh();
   }, []);
+
+  useEffect(() => {
+    if (!import.meta.env.PROD || !status || !canCache) return;
+    const controller = new AbortController();
+    setVerified(undefined);
+    void offlineModels(import.meta.env.VITE_MODEL_HOST ?? "", controller.signal).then(
+      (models) => {
+        if (!controller.signal.aborted) setVerified(models);
+      },
+      () => {
+        if (!controller.signal.aborted) setVerified(null);
+      },
+    );
+    return () => controller.abort();
+  }, [status, canCache]);
 
   const download = async (id: ModelId): Promise<boolean> => {
     if (controllers.current.has(id)) return false;
@@ -171,7 +189,7 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
         ? "Stopped waiting. Models that finished stay on this device."
         : failed
           ? "Some models couldn’t be prepared. Try again."
-          : "All models are ready in this browser. Cached files are listed above.",
+          : "Model preparation finished. Check the saved files above.",
     );
   };
   const stopAll = () => {
@@ -195,6 +213,17 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
         {MODELS.map((model) => {
           const entry = status?.find((s) => s.id === model.id);
           const cached = entry?.cachedBytes ?? 0;
+          const variants = model.id === "depth" ? verified?.depth : verified?.birefnet;
+          const availability =
+            !canCache || cacheUnavailable || verified === null
+              ? "Offline status unavailable"
+              : !variants
+                ? "Checking offline files…"
+                : variants.length
+                  ? `Verified offline · ${variants.join(", ")}`
+                  : cached
+                    ? "Incomplete or outdated · download again"
+                    : "Needs download";
           // A withdrawn model is never offered for download; its row exists only to clear
           // the files an earlier version cached.
           if (!model.offered && !entry?.files) return null;
@@ -235,10 +264,13 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
                       ? WITHDRAWN_NOTE
                       : ended
                         ? OUTCOME_TEXT[ended]
-                        : cached
+                        : cached && !import.meta.env.PROD
                           ? `${model.use} · on this device`
                           : model.use}
                 </small>
+                {import.meta.env.PROD && model.offered && progress === undefined ? (
+                  <small>{availability}</small>
+                ) : null}
               </div>
               <span className="models-size">
                 {progress !== undefined
@@ -262,7 +294,9 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
                 )
               ) : !model.offered ? (
                 clearButton
-              ) : cached && ended && canCache ? (
+              ) : cached &&
+                (ended || (import.meta.env.PROD && variants?.length === 0)) &&
+                canCache ? (
                 // The last wait here didn't finish, so cached files may be only part of the
                 // model: Retry reuses them through prepareModel, and clearing is never required.
                 <span className="models-actions">
@@ -344,6 +378,15 @@ export function ModelsPanel({ compact = false }: { readonly compact?: boolean })
         <p role="status" className="models-note">
           {note}
         </p>
+      ) : null}
+      {import.meta.env.PROD ? (
+        <>
+          <p className="edit-note">
+            Model files must match your device’s graphics and memory. Browsers may remove saved
+            files when space runs low.
+          </p>
+          <OfflineApp />
+        </>
       ) : null}
     </div>
   );

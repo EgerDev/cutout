@@ -16,6 +16,7 @@ export function DownloadMenu({
   caps,
   format,
   onPick,
+  onMask,
   onVector,
   busy = false,
 }: {
@@ -25,6 +26,7 @@ export function DownloadMenu({
   readonly caps: ExportCaps;
   readonly format: ExportFormat;
   readonly onPick: (format: ExportFormat) => void;
+  readonly onMask?: () => void;
   readonly onVector?: () => void;
 }) {
   const label = busy ? "Exporting…" : saved ? "Saved" : "Download";
@@ -87,7 +89,14 @@ export function DownloadMenu({
                 />
               </Menu.Item>
             ))}
-            {onVector ? <Menu.Separator className="download-separator" /> : null}
+            {onVector || onMask ? <Menu.Separator className="download-separator" /> : null}
+            {onMask ? (
+              <Menu.Item className="download-option" aria-label="Mask PNG" onSelect={onMask}>
+                <span className="download-name">Mask</span>
+                <span className="download-trait">PNG · grayscale</span>
+                <Check aria-hidden="true" className="invisible size-4" />
+              </Menu.Item>
+            ) : null}
             {onVector ? (
               <Menu.Item className="download-option" aria-label="SVG" onSelect={onVector}>
                 <span className="download-name">SVG</span>

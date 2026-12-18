@@ -1,3 +1,4 @@
+import { decorationDefaults, productMargin, type Decorations } from "./decoration-settings.ts";
 import { neutralTone, type SubjectTone } from "./subject-tone.ts";
 import type { BackgroundMode, ExportFormat } from "../formats.ts";
 
@@ -81,6 +82,7 @@ export const defaultCrop = {
   backgroundMirror: false,
 };
 export type EditSettings = SubjectTone &
+  Decorations &
   Readonly<typeof defaultCrop> &
   Readonly<{
     toneEnabled: boolean;
@@ -132,6 +134,7 @@ export type EditSettings = SubjectTone &
     targetKB: number | null;
   }>;
 export const defaults: EditSettings = {
+  ...decorationDefaults,
   ...defaultCrop,
   ...neutralTone,
   toneEnabled: true,
@@ -233,6 +236,17 @@ const HISTORY_LABELS: Readonly<Record<string, string>> = {
   rotate: "Rotate",
   flipX: "Flip",
   "scale,rotate,flipX": "Reset transform",
+  sticker: "Sticker outline",
+  stickerPadding: "Sticker padding",
+  stickerWidth: "Outline width",
+  stickerColor: "Outline colour",
+  watermarkPng: "Watermark",
+  watermarkSize: "Watermark size",
+  watermarkOpacity: "Watermark opacity",
+  watermarkInset: "Watermark inset",
+  watermarkPosition: "Watermark position",
+  "watermark-batch": "Batch watermark",
+  "fit-margin": "Fit product margin",
   shadow: "Shadow",
   shadowKind: "Shadow kind",
   shadowOpacity: "Shadow opacity",
@@ -351,7 +365,12 @@ export function presetPatch(
     preset,
     exportWidth: size,
     exportHeight: size,
-    padding: preset === "profile" ? 16 : marketplace ? 8 : 10,
+    padding:
+      preset === "profile"
+        ? 16
+        : marketplace
+          ? Math.max(8, productMargin(preset)?.percent ?? 0)
+          : 10,
     positionX: 50,
     positionY: 50,
     scale: 100,

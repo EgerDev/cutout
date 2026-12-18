@@ -79,6 +79,8 @@ test("version 1 workspaces load with new editor defaults", () => {
       },
     ],
   });
+  assert.equal(parsed.items[0]?.settings.sticker, false);
+  assert.equal(parsed.items[0]?.settings.watermarkPng, null);
   assert.equal(parsed.items[0]?.settings.backgroundZoom, 100);
   assert.equal(parsed.items[0]?.settings.backgroundX, 50);
   assert.equal(parsed.items[0]?.settings.backgroundMirror, false);
@@ -101,6 +103,7 @@ test("the workspace database is only opened when something was saved or is being
 test("deleting local data removes workspace settings and retains the deletion fence", () => {
   const entries = new Map([
     ["cutout.saved", "1"],
+    ["cutout.styles.v1", "[]"],
     ["cutout.enhance.tileMs", '{"2":40}'],
     ["bg0:webgpu-failure:abc123", navigator.userAgent],
     ["bg0:webgpu-failure:def456", "Mozilla/5.0"],

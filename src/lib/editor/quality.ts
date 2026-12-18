@@ -1,3 +1,4 @@
+import { productMargin } from "./decoration-settings.ts";
 import type { EditSettings } from "./model.ts";
 import { identityTransform } from "./model.ts";
 import { listComponents } from "../removal-diagnostics.ts";
@@ -58,6 +59,20 @@ export function inspectQuality(input: {
       control: "subject",
     });
     return issues;
+  }
+
+  const margin = productMargin(settings.preset);
+  if (margin) {
+    // Allow one probe pixel for resampling and subpixel placement.
+    const inset = Math.floor((Math.min(width, height) * margin.percent) / 100) - 1;
+    if (Math.min(left, top, width - 1 - right, height - 1 - bottom) < inset) {
+      issues.push({
+        id: "safe-area",
+        severity: "medium",
+        message: `The subject crosses the suggested ${margin.label} margin (${margin.percent}%). Use Fit to margin in Framing & presets.`,
+        control: "framing",
+      });
+    }
   }
 
   if (right >= left) {

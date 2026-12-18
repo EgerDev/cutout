@@ -5,6 +5,7 @@ import {
   framingPatch,
   recordHistory,
   presetPatch,
+  restoreSettings,
   type EditSettings,
   type SettingsMap,
   type HistoryEntry,
@@ -12,9 +13,13 @@ import {
   type Preset,
   type RemovalMode,
 } from "./model.ts";
+import { applyStyleTo, type SavedStyle } from "./styles.ts";
 import type { WorkspaceState } from "../workspace-store.ts";
+export type Variant = Readonly<{ id: string; result: Blob; settings: EditSettings }>;
 export type EditorState = {
   settings: SettingsMap;
+  /** At most one in-memory comparison per cutout. Excluded from saved sessions. */
+  variants: readonly Variant[];
   past: readonly HistoryEntry[];
   future: readonly SettingsMap[];
   selectedIds: readonly string[];
@@ -34,6 +39,8 @@ export type EditorState = {
   previewBusy: boolean;
   /** Edits the active image, or `id`: a dialog passes the image it opened on. */
   changeEdit: (patch: Partial<EditSettings>, group?: string, id?: string) => void;
+  applyStyle: (style: SavedStyle, scope: "active" | "batch") => void;
+  restoreVariant: (variant: Variant) => void;
   setPreset: (preset: Preset) => void;
   /** Apply a preset to every selected image, sized from each image's own dimensions. */
   applyPresetSelected: (preset: Preset) => void;
@@ -50,6 +57,7 @@ export type EditorState = {
   redo: () => void;
   toggleSelected: (id: string) => void;
   selectAll: () => void;
+  applyWatermark: () => void;
   applySelected: () => void;
   removeItem: (id: string) => void;
   retryItem: (id: string) => void;
@@ -63,6 +71,7 @@ export function activeSettings(state: Pick<WorkspaceState, "settings" | "activeI
 }
 export const editorDefaults = {
   settings: {},
+  variants: [],
   past: [],
   future: [],
   selectedIds: [],
@@ -84,6 +93,8 @@ export function editorActions(
 ): Pick<
   EditorState,
   | "changeEdit"
+  | "applyStyle"
+  | "restoreVariant"
   | "setPreset"
   | "applyPresetSelected"
   | "matchFraming"
@@ -98,6 +109,7 @@ export function editorActions(
   | "redo"
   | "toggleSelected"
   | "selectAll"
+  | "applyWatermark"
   | "applySelected"
 > {
   function commit(settings: SettingsMap, key: string, coalesce = true) {
@@ -111,6 +123,46 @@ export function editorActions(
     );
   }
   return {
+    applyStyle: (style, scope) => {
+      const state = get();
+      const settings = { ...state.settings };
+      let changed = false;
+      for (const { id } of state.items) {
+        if (scope === "active" && id !== state.activeId) continue;
+        const old = settings[id] ?? defaults;
+        const next = applyStyleTo(old, style);
+        if (next === old) continue;
+        settings[id] = next;
+        changed = true;
+      }
+      if (changed) commit(settings, "applyStyle", false);
+    },
+    restoreVariant: ({ id, result, settings }) => {
+      const state = get();
+      const item = state.items.find((entry) => entry.id === id);
+      if (state.activeId !== id || item?.resultBlob !== result || item.status !== "done") return;
+      if (state.settings[id] === settings) return;
+      // A variant holds the Blob, but history can evict and revoke its old URL.
+      // Give the store ownership of a fresh URL only when the original has expired.
+      const url = settings.backgroundImageUrl;
+      const live = (map: SettingsMap) =>
+        Object.values(map).some((s) => s.backgroundImageUrl === url);
+      const expired =
+        url &&
+        !live(state.settings) &&
+        !state.past.some((entry) => live(entry.settings)) &&
+        !state.future.some(live);
+      const restored = expired ? restoreSettings(settings, settings.backgroundBlob) : settings;
+      commit({ ...state.settings, [id]: restored }, "restoreVariant", false);
+      if (expired)
+        set((s) => ({
+          variants: s.variants.map((entry) =>
+            entry.id === id && entry.settings === settings
+              ? { ...entry, settings: restored }
+              : entry,
+          ),
+        }));
+    },
     changeEdit: (patch, group, id) => {
       const state = get();
       const target = id ?? state.activeId;
@@ -207,6 +259,24 @@ export function editorActions(
         selectedIds:
           get().selectedIds.length === get().items.length ? [] : get().items.map((i) => i.id),
       }),
+    applyWatermark: () => {
+      const state = get();
+      const { watermarkPng, watermarkSize, watermarkOpacity, watermarkInset, watermarkPosition } =
+        activeSettings(state);
+      const settings = { ...state.settings };
+      for (const id of state.selectedIds) {
+        if (id !== state.activeId)
+          settings[id] = {
+            ...(settings[id] ?? defaults),
+            watermarkPng,
+            watermarkSize,
+            watermarkOpacity,
+            watermarkInset,
+            watermarkPosition,
+          };
+      }
+      commit(settings, "watermark-batch", false);
+    },
     applySelected: () => {
       const state = get(),
         source = activeSettings(state),

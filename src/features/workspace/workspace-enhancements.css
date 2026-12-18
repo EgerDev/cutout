@@ -223,6 +223,8 @@
 /* Menus grow from their trigger; the modal dialogs below stay centred. */
 .download-options {
   z-index: 60;
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
   min-width: 17rem;
   max-width: calc(100vw - 1.5rem);
   padding: 0.375rem;

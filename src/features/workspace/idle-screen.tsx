@@ -1,3 +1,4 @@
+import { ProjectOpen } from "./project-open";
 import { Camera } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FORMAT_LINE } from "@/lib/files";
@@ -82,6 +83,7 @@ export function IdleScreen({
             />
             {sampleLoading ? "Loading sample…" : "Try a sample"}
           </button>
+          <ProjectOpen disabled={!ready || Boolean(sampleLoading)} />
           {onModels ? (
             <button type="button" className="idle-link" onClick={onModels} disabled={!ready}>
               On-device models · download ahead

@@ -1,6 +1,11 @@
 // zod/mini: the same validators as classic zod at a fraction of its bundle cost. This
 // module loads with the resume control on every first visit.
 import * as z from "zod/mini";
+import {
+  decorationDefaults as decor,
+  validLogo,
+  watermarkPositions,
+} from "./decoration-settings.ts";
 import { REMOVAL_FAILURE_KEY, clearRemovalFailureRecords } from "../removal-provider.ts";
 import type { WorkspaceState } from "../workspace-store.ts";
 import type { QueueItem } from "../workspace-types.ts";
@@ -118,6 +123,15 @@ const settingsSchema = z.object({
   scale: z._default(num(50, 200), 100),
   rotate: z._default(num(-180, 180), 0),
   flipX: z._default(z.boolean(), false),
+  sticker: z._default(z.boolean(), decor.sticker),
+  stickerWidth: z._default(int(1, 80), decor.stickerWidth),
+  stickerPadding: z._default(int(0, 160), decor.stickerPadding),
+  stickerColor: z._default(hex, decor.stickerColor),
+  watermarkPng: z._default(z.nullable(z.string().check(z.refine(validLogo))), null),
+  watermarkSize: z._default(int(5, 50), decor.watermarkSize),
+  watermarkInset: z._default(int(0, 25), decor.watermarkInset),
+  watermarkPosition: z._default(z.enum(watermarkPositions), decor.watermarkPosition),
+  watermarkOpacity: z._default(int(5, 100), decor.watermarkOpacity),
   shadow: z.boolean(),
   shadowKind: z._default(z.enum(["contact", "cast"]), "contact"),
   shadowOpacity: num(0, 80),
@@ -278,7 +292,8 @@ export function snapshotSession(state: WorkspaceState): SavedSession {
       "This workspace has adjustments that cannot be saved. Your open images and edits are still available.",
     );
   }
-  if ([...blobs].reduce((bytes, blob) => bytes + blob.size, 0) > 250_000_000)
+  const logos = snapshot.items.reduce((sum, i) => sum + (i.settings.watermarkPng?.length ?? 0), 0);
+  if ([...blobs].reduce((bytes, blob) => bytes + blob.size, logos) > 250_000_000)
     throw new Error("This workspace exceeds 250 MB. Remove some images before saving.");
   return snapshot;
 }
@@ -328,6 +343,7 @@ export function forgetLocalData(storage: KeyStorage) {
       key === SAVED_FLAG ||
       key === RECEIPT_PROBE ||
       key === "cutout.enhance.tileMs" ||
+      key === "cutout.styles.v1" ||
       key === REMOVAL_FAILURE_KEY ||
       key?.startsWith("bg0:webgpu-failure:")
     )

@@ -32,7 +32,10 @@ function exportMessage(error: unknown, fallback: "export" | "copy" = "export") {
 export function downloadActions(
   get: Get,
   set: Set,
-): Pick<WorkspaceState, "copyActive" | "downloadActive" | "downloadOriginal" | "downloadVector"> {
+): Pick<
+  WorkspaceState,
+  "copyActive" | "downloadActive" | "downloadOriginal" | "downloadVector" | "downloadMask"
+> {
   let copiedTimer = 0,
     savedTimer = 0;
   let activeDownload: object | null = null;
@@ -232,6 +235,33 @@ export function downloadActions(
           activeDownload = null;
           if (generation === runtime.job) set({ exporting: false });
         }
+      }
+    },
+    downloadMask: async () => {
+      const state = get();
+      const item = state.items.find((entry) => entry.id === state.activeId);
+      if (state.exporting || !item?.resultBlob) return;
+      const generation = runtime.job;
+      const signal = runtime.runAbort?.signal;
+      const current = () =>
+        generation === runtime.job &&
+        !signal?.aborted &&
+        get().activeId === item.id &&
+        get().items.find((entry) => entry.id === item.id)?.resultBlob === item.resultBlob;
+      set({ exporting: true });
+      try {
+        const { encodeMask } = await import("./editor/mask-export");
+        const blob = await encodeMask(
+          { result: item.resultBlob, source: item.source, settings: activeSettings(state) },
+          signal,
+        );
+        if (!current()) return;
+        const name = resultFilename(item.name, "png").replace(/-cutout\.png$/, "-mask.png");
+        set({ errorMessage: downloadBlob(blob, name) ? null : messageFor("download") });
+      } catch (error) {
+        if (current()) set({ errorMessage: exportMessage(error) });
+      } finally {
+        if (generation === runtime.job) set({ exporting: false });
       }
     },
     downloadVector: async () => {

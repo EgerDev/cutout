@@ -17,6 +17,7 @@ export function Toolbar({
   onCompare,
   onCopy,
   onDownload,
+  onMask,
   onVector,
   onAdjust,
   onInfo,
@@ -36,6 +37,7 @@ export function Toolbar({
   onCompare: () => void;
   onCopy: () => void;
   onDownload: (format: ExportFormat) => void;
+  onMask?: () => void;
   onVector?: () => void;
   onAdjust: () => void;
   onInfo: () => void;
@@ -96,6 +98,7 @@ export function Toolbar({
         mobile={mobile}
         caps={caps}
         onPick={onDownload}
+        onMask={onMask}
         onVector={onVector}
       />
       <span className="dock-divider" aria-hidden="true" />

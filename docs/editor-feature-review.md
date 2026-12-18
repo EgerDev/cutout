@@ -36,26 +36,25 @@ The [Paper study](https://app.paper.design/file/01M5PM8NTY44CHNPMKVNG630AQ/p-2-1
 shows the two new adjustment groups. The application uses each image’s own
 pixels for its look previews. No new model, account, telemetry or storage service is needed.
 
-## What is still missing
+## Ten follow-up features
 
-These are proposals, in the order I would investigate them. Each has a concrete acceptance check.
+| Feature                   | Where to try it                     | What to check                                                                                                    |
+| ------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Saved styles              | Adjust → Saved styles               | Apply named colour, background and framing settings to an image or batch. Brush edits and logos remain separate. |
+| Multiple sizes per export | Batch → Output sizes                | Include square, portrait and story in one ZIP. Review clipping warnings for each size.                           |
+| Custom batch filenames    | Batch → Filename pattern            | Combine `{name}` and `{n}`. Expand the final names for the selection or whole batch.                             |
+| Standalone mask           | Download format → Mask              | Check a grayscale PNG in source coordinates, including soft alpha and brush work.                                |
+| Variants                  | Adjust → Variants                   | Keep a temporary version per image, compare both edits side by side and undo a restore.                          |
+| Portable projects         | Save workspace → Save project       | Open a `.cutout` file in an empty workspace without enabling autosave.                                           |
+| Product safe areas        | Framing & presets → Show margin     | Check suggested margins for Product, Amazon, Etsy and eBay. Fit to margin resets scale and rotation.             |
+| Sticker outlines          | Adjust → Sticker outline            | Change stroke width, colour and padding while keeping the output dimensions.                                     |
+| Logo layer                | Adjust → Watermark                  | Add a local logo, set its position, size, inset and opacity, then copy it to selected images.                    |
+| Offline restart           | On-device models → Save app offline | Download the required models separately, verify them and restart at the site root without a connection.          |
 
-| Priority | Feature                   | Acceptance check                                                                                         |
-| -------- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
-| 1        | Saved styles              | Reuse a named combination of light, background and framing on a new batch without copying brush strokes. |
-| 2        | Multiple sizes per export | Produce square, portrait and story versions in one ZIP and flag any clipped subjects.                    |
-| 3        | Custom batch filenames    | Preview the exact names before download, including duplicate handling.                                   |
-| 4        | Standalone mask export    | Download a grayscale PNG that preserves soft alpha and matches the source coordinates.                   |
-| 5        | Variants of one cutout    | Compare two edits side by side without rerunning removal or duplicating source bytes.                    |
-| 6        | Portable project files    | Restore an editable project on another device with no account and explicit size limits.                  |
-| 7        | Product safe areas        | Preview platform-specific margins and catch unsafe crops before export.                                  |
-| 8        | Sticker outlines          | Apply an outside stroke with adjustable width, colour and padding around fine edges.                     |
-| 9        | Logo or watermark layer   | Place a local logo at a consistent size and inset on selected outputs.                                   |
-| 10       | Offline restart           | Reopen the application without a connection and clearly identify which models are available.             |
-
-Saved styles and multi-size exports would remove the most repeated setup in a
-catalogue workflow. Offline restart needs separate testing for cache integrity,
-updates, eviction and recovery before it can be promised.
+Styles stay in this browser and exclude image backgrounds. Projects include originals and
+metadata along with the current edits. Limits are 15 raster images, 250 MB total, 8 MB
+of settings and 100,000 brush and selection points. Temporary variants and undo history
+stay in memory. Product margins are Cutout suggestions, not marketplace requirements.
 
 ## How to verify
 
@@ -64,3 +63,7 @@ Run `npm run test:unit`, then start `npm run dev` and run `npm run test:editor` 
 terminal. The added browser tests use generated images and check exported pixels,
 stroke replay, touch and keyboard input, selection and ZIP entries. Mobile viewport
 checks use browser emulation.
+
+For offline verification use a production build and `CUTOUT_OFFLINE_MODEL=1 npm run test:offline`
+with `APP_URL` pointing to the server. The tests exercise a browser restart, model verification,
+PNG download, damaged and evicted data, repair, update and rollback.

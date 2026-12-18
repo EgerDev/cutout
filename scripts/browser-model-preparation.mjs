@@ -303,7 +303,7 @@ test("withdrawn Swin2SR has no row until an earlier version's files remain, then
     }
     // Download all prepares only the offered models.
     await page.getByRole("button", { name: "Download all now", exact: true }).click();
-    await note(page, "All models are ready in this browser. Cached files are listed above.");
+    await note(page, "Model preparation finished. Check the saved files above.");
     assert.deepEqual(
       (await calls(page)).map((call) => call.id),
       ["birefnet", "depth"],

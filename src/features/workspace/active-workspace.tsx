@@ -6,6 +6,7 @@ import { canShareFiles, resultFilename } from "@/lib/files";
 import { Button } from "@/components/ui/button";
 import { useWorkspace, type QueueItem } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
+import { productMargin } from "@/lib/editor/decoration-settings";
 import { passthrough } from "@/lib/editor/export";
 import { ENHANCE_OFFERED } from "@/lib/model-notices";
 import { BatchManager } from "./batch-manager";
@@ -23,7 +24,31 @@ const EnhanceEditor = lazy(async () => ({
   default: (await import("./enhance-editor")).EnhanceEditor,
 }));
 // One element so the memoised stage keeps its props referentially stable.
-const checkOverlay = <CheckAreasOverlay />;
+const checkOverlay = (
+  <>
+    <CheckAreasOverlay />
+    <SafeAreaOverlay />
+  </>
+);
+function SafeAreaOverlay() {
+  const margin = useWorkspace((s) =>
+    s.showGuides && !s.comparing && !s.peeking ? productMargin(activeSettings(s).preset) : null,
+  );
+  const width = useWorkspace((s) => s.previewWidth);
+  const height = useWorkspace((s) => s.previewHeight);
+  if (!margin || !width || !height) return null;
+  const inset = Math.min(width, height) * margin.percent;
+  return (
+    <div
+      aria-hidden="true"
+      className="product-margin pointer-events-none absolute border border-dashed border-white"
+      style={{
+        inset: `${inset / height}% ${inset / width}%`,
+        boxShadow: "0 0 0 1px #0009, inset 0 0 0 1px #0009",
+      }}
+    />
+  );
+}
 const selectItem = (id: string) => useWorkspace.getState().selectItem(id);
 
 export function ActiveWorkspace({ mobile }: { mobile: boolean }) {
@@ -295,6 +320,7 @@ function WorkspaceToolbar({ mobile }: { mobile: boolean }) {
           s.setExportFormat(format);
           void s.downloadActive(format);
         }}
+        onMask={() => void useWorkspace.getState().downloadMask()}
         onVector={() => void useWorkspace.getState().downloadVector()}
         onAdjust={() => {
           const s = useWorkspace.getState();

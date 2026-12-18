@@ -99,6 +99,7 @@ export type WorkspaceState = EditorState & {
   downloadActive: (format?: ExportFormat, launch?: LaunchDownload) => Promise<void>;
   downloadOriginal: () => Promise<void>;
   /** Trace the edited cutout into an SVG of filled paths (flat art). */
+  downloadMask: () => Promise<void>;
   downloadVector: () => Promise<void>;
   resetAdjust: () => void;
   reset: () => void;

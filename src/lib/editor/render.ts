@@ -1,3 +1,5 @@
+import { outlinePixels, stickerFrame } from "./outline.ts";
+import { paintWatermark } from "./watermark.ts";
 import { backgroundBitmap, canvas2d, editedMatte, matteBitmap, sourceBitmap } from "./canvas.ts";
 import { inspectFill, type InspectMode } from "./inspect.ts";
 import { applyColorMatch, meanOpaque, suggestMatch } from "./match-color.ts";
@@ -72,7 +74,9 @@ export async function renderCanvas(
       s.preset === "original"
         ? { x: 0, y: 0, width: matte.width, height: matte.height }
         : matte.bounds;
-    const dest = placement(scaleBox(bounds, scale), w, h, s);
+    const placed = placement(scaleBox(bounds, scale), w, h, s);
+    const frame = s.sticker ? stickerFrame(placed, w, h, s, ratio) : null;
+    const dest = frame?.box ?? placed;
     await paintPlate(
       ctx,
       w,
@@ -105,6 +109,19 @@ export async function renderCanvas(
       });
     }
     ctx.imageSmoothingQuality = "high";
+    if (frame && mode !== "mask" && mode !== "edge" && mode !== "overlay") {
+      const layer = canvas2d(w, h);
+      try {
+        layer.context.imageSmoothingQuality = "high";
+        drawSubject(layer.context, drawSource, bounds, dest, s, bw, bh);
+        const pixels = layer.context.getImageData(0, 0, w, h);
+        outlinePixels(pixels, frame.radius, s.stickerColor);
+        layer.context.putImageData(pixels, 0, 0);
+        ctx.drawImage(layer.canvas, 0, 0);
+      } finally {
+        layer.canvas.width = layer.canvas.height = 0;
+      }
+    }
     if (mode === "overlay") {
       const overlay = canvas2d(w, h);
       drawSubject(overlay.context, drawSource, bounds, dest, s, bw, bh);
@@ -113,6 +130,7 @@ export async function renderCanvas(
       overlay.canvas.width = 0;
       overlay.canvas.height = 0;
     } else drawSubject(ctx, drawSource, bounds, dest, s, bw, bh);
+    if (mode === "composite" && s.watermarkPng) await paintWatermark(ctx, s);
     if (mode === "mask") paintMask(ctx, w, h);
     if (mode === "edge") paintEdgeBand(ctx, w, h);
     options.signal?.throwIfAborted();

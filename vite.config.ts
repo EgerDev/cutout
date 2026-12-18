@@ -16,6 +16,7 @@ import {
   normalizeTransportGzip,
   rewriteManifestFilePaths,
 } from "./scripts/build-fixups.mjs";
+import { offlineWorker } from "./scripts/offline-build.mjs";
 import { inlineScriptHashes, policyFor } from "./scripts/csp.mjs";
 import {
   modelHostFrom,
@@ -32,6 +33,17 @@ import {
  * (scripts/built-server.mjs checks that each file in src/routes is here).
  */
 const PAGES = ["/", "/guide", "/library", "/licenses", "/privacy", "/terms"];
+const STATIC_FILES = [
+  "/sample-thumb.webp",
+  "/sample.jpg",
+  "/og.jpg",
+  "/favicon.svg",
+  "/icon-180.png",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/icon-maskable-512.png",
+  "/manifest.webmanifest",
+];
 
 /**
  * No route matches this path, so prerendering it captures the router's not-found
@@ -221,6 +233,16 @@ function cutoutBuild(nitro: Nitro) {
       mkdir(dirname(join(nitro.options.output.publicDir, path)), { recursive: true }).then(() =>
         writeFile(join(nitro.options.output.publicDir, path), text),
       );
+    await out(
+      "cutout-sw.js",
+      await offlineWorker(
+        nitro.options.output.publicDir,
+        PAGES,
+        STATIC_FILES,
+        { ...SECURITY_HEADERS, ...HSTS_HEADERS },
+        STRICT_CSP,
+      ),
+    );
     await out("version.json", JSON.stringify(await buildVersion()));
     await out("robots.txt", robotsTxt(SITE_URL));
     await out(".well-known/security.txt", securityTxt(releaseDate ?? new Date(), SITE_URL));
@@ -314,20 +336,20 @@ export default defineConfig(({ command, isPreview, mode }) => ({
               ...Object.fromEntries(
                 PAGES.map((page) => [page, { headers: { "Cache-Control": "no-cache" } }]),
               ),
+              "/cutout-sw.js": {
+                headers: {
+                  "Cache-Control": "no-cache",
+                  "Content-Security-Policy":
+                    "default-src 'none'; connect-src 'self'; frame-ancestors 'none'",
+                },
+              },
               "/version.json": { headers: { "Cache-Control": "no-store" } },
               // Fixed names can be reused for a day. The home page preloads sample-thumb.
               ...Object.fromEntries(
-                [
-                  "/sample-thumb.webp",
-                  "/sample.jpg",
-                  "/og.jpg",
-                  "/favicon.svg",
-                  "/icon-180.png",
-                  "/icon-192.png",
-                  "/icon-512.png",
-                  "/icon-maskable-512.png",
-                  "/manifest.webmanifest",
-                ].map((file) => [file, { headers: { "Cache-Control": "public, max-age=86400" } }]),
+                STATIC_FILES.map((file) => [
+                  file,
+                  { headers: { "Cache-Control": "public, max-age=86400" } },
+                ]),
               ),
             },
             // Auto-registers server/middleware/* in file-name order.

@@ -18,7 +18,10 @@ and remaining release decisions. No version has been released yet.
   box re-cut, edge clean-up, recolouring and colour knock-out.
 - Adjust subject lighting and colour separately from the backdrop. Crop and mirror
   an image background, enter a hex colour or customise a gradient.
-- Search, sort and filter batches by processing status or quality, then select visible results.
+- Save styles for reuse, compare two edits side by side and check suggested product margins.
+- Add a sticker outline or a local logo. Copy the logo to selected images.
+- Search, sort and filter batches by status or quality. Preview filenames and export
+  square, portrait and story versions together in one ZIP.
 - Backgrounds (transparent, colour, gradient, blur, depth-aware blur, your own image),
   shadows, framing presets, 40-step history. Enhance (Swin2SR 2× and 4×) is withdrawn while
   the licence of its converted models is unconfirmed (see `docs/provenance.md`).
@@ -26,7 +29,8 @@ and remaining release decisions. No version has been released yet.
   DWG and SketchUp (embedded preview). TIFF files are limited to 50 MiB (52,428,800 bytes).
 - Exports PNG, JPEG and BMP, plus WebP, AVIF and HEIC where the browser can encode them. SVG for
   flat art; ZIP batches, contact sheets and sprite sheets. Optional removal of metadata.
-- Optional saved workspace in the browser.
+- Export a soft grayscale PNG mask in source coordinates, save a workspace in
+  the browser or take a portable `.cutout` project to another device.
 
 Transparent glass, very fine strands and low-contrast subjects can need hand refinement. Compare the result with the original and use Brush → Restore for missing detail. The [quality measurements](docs/release/QUALITY_BENCHMARKS.md) describe the tested cases.
 
@@ -40,9 +44,10 @@ A compatibility retry can download another model variant.
 
 ## Run it on your computer
 
-Everything runs in your browser, so a local copy works like the website. Once the models
-are downloaded, an open tab keeps working offline. A new visit or reload needs the network
-to load the app; Cutout has no service worker.
+Everything runs in your browser. In a production build on HTTPS or localhost,
+choose _Models → Save app offline_ while connected. Save the models separately.
+Once the app and required model files are verified, you can reopen the same address
+without a connection. Use the site root without launch parameters.
 
 **Prebuilt (when a public release is available).** The [release](https://github.com/EgerDev/cutout/releases)
 artifact is `cutout-<version>-output.tar.gz`. With Node.js 24 or 26 installed:
@@ -72,9 +77,8 @@ Windows PowerShell set the address with `$env:HOST = "127.0.0.1"` before the com
 - **Keep it on your machine:** without `HOST=127.0.0.1` the server listens on every network
   interface (your LAN can reach it, and Windows asks about the firewall).
 - **Offline:** the first cut downloads the removal model (about 90–192 MB), or fetch models
-  ahead in _Models → Download all now_. An open tab with the needed models loaded keeps
-  working offline; a new visit or reload needs the network for the app. Models are kept per
-  address: `localhost:3000` and `localhost:4000` each download their own copy.
+  ahead in _Models → Download all now_. Reconnect to repair missing app files or download
+  models again if your browser clears storage. Models are kept per address, so `localhost:3000` and `localhost:4000` each download their own copy.
 - **Keep models:** Safari and other browsers may evict cached models. In _Models_, use
   _Ask browser to keep them_ to request persistent storage; the browser may decline.
 - **Use `localhost` or HTTPS.** From another device over a plain `http://192.168.…`

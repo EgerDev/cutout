@@ -8,6 +8,9 @@ import { ExportEstimate } from "./export-estimate";
 import { EditSlider } from "./edit-slider";
 import { SubjectToneControls } from "./subject-tone-controls";
 import { ColorControls } from "./color-controls";
+import { StylesAndVariants } from "./styles-and-variants";
+import { DecorationControls } from "./decoration-controls";
+import { productMargin } from "@/lib/editor/decoration-settings";
 import { HistoryPanel } from "./history-panel";
 
 const modes: readonly { value: RemovalMode; label: string }[] = [
@@ -19,6 +22,7 @@ const modes: readonly { value: RemovalMode; label: string }[] = [
 /** The rarer tools, one disclosure each, most used first. */
 export const AdvancedAdjust = memo(function AdvancedAdjust() {
   const settings = useWorkspace(activeSettings);
+  const margin = productMargin(settings.preset);
   const change = useWorkspace((s) => s.changeEdit);
   const removalMode = useWorkspace((s) => s.removalMode);
   const showGuides = useWorkspace((s) => s.showGuides);
@@ -44,6 +48,42 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
             ))}
           </select>
         </label>
+        {margin && (
+          <>
+            <p className="edit-note">
+              Cutout suggests a {margin.percent}% margin for {margin.label}. Fit centres the subject
+              and resets scale and rotation.
+            </p>
+            <div className="editor-actions">
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-pressed={showGuides}
+                onClick={() => useWorkspace.getState().setShowGuides(!showGuides)}
+              >
+                Show margin
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  change(
+                    {
+                      padding: margin.percent,
+                      scale: 100,
+                      rotate: 0,
+                      positionX: 50,
+                      positionY: 50,
+                    },
+                    "fit-margin",
+                  )
+                }
+              >
+                Fit to margin
+              </Button>
+            </div>
+          </>
+        )}
         {settings.preset === "trim" ? (
           <>
             <EditSlider
@@ -186,6 +226,8 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
         </label>
       </details>
       <SubjectToneControls />
+      <StylesAndVariants />
+      <DecorationControls />
       <details className="edit-section">
         <summary>Shadow</summary>
         <label className="edit-check">

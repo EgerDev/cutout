@@ -127,8 +127,30 @@ function Guide() {
           (512 px), transparent asset (1024 px), Amazon, Etsy and eBay, or trimmed to the subject.
           Use the nine alignment points on a fitted preset to position the subject, or turn it in
           90° steps. Sliders give finer control, and <Keys k="G" /> shows centre and thirds guides.{" "}
-          <strong>Shadow</strong> adds a contact or cast shadow, and <strong>Colours</strong>{" "}
-          recolours or keys out any colour of the cutout.
+          For product, Amazon, Etsy and eBay presets, <strong>Show margin</strong> marks a suggested
+          safe area. Quality checks flag subjects that cross it. <strong>Fit to margin</strong>
+          recentres the subject and resets scale and rotation. These guides are suggestions from
+          Cutout.
+        </p>
+        <p>
+          <strong>Sticker outline</strong> adds a coloured border inside the output frame.
+          <strong> Watermark</strong> adds a local PNG, JPEG or WebP logo. Choose a position, size,
+          inset and opacity. To copy just the logo, select other images in Batch and return to
+          Watermark. <strong>Shadow</strong> adds a contact or cast shadow, and{" "}
+          <strong>Colours</strong> recolours or keys out any colour of the cutout.
+        </p>
+      </DocSection>
+
+      <DocSection title="Reuse a look or compare edits">
+        <p>
+          In <strong>Adjust → Saved styles</strong>, name a combination of subject colour,
+          background and framing. Apply it to one image or the whole batch. Styles leave brush work
+          and logos alone. Switch away from an image background before saving a style.
+        </p>
+        <p>
+          Choose <strong>Variants → Keep variant</strong> and try a different edit. Compare the two
+          side by side, restore the earlier version or discard it. Undo reverses a restore. The
+          comparison is temporary and ends when you replace the cutout or close the workspace.
         </p>
       </DocSection>
 
@@ -154,6 +176,12 @@ function Guide() {
             checks the exact file before you save it.
           </li>
           <li>
+            For an editable mask, choose <strong>Download format → Mask</strong>. This grayscale PNG
+            keeps the original coordinates and soft edges after brush edits. White keeps pixels,
+            black removes them and grey keeps partial transparency. Framing and decorations stay
+            out.
+          </li>
+          <li>
             <strong>Copy</strong> puts the cutout on the clipboard; on phones,{" "}
             <strong>Share</strong> sends it to another app. On a computer you can also drag the
             cutout straight off the canvas.
@@ -176,6 +204,12 @@ function Guide() {
           Sorting the list keeps the original export order.
         </p>
         <p>
+          In <strong>Output sizes</strong>, combine square, portrait and story for a ZIP or clear
+          all three to keep each current frame. Check the clipping warnings for each size. Use{" "}
+          <code>{"{name}"}</code> and <code>{"{n}"}</code> in the filename pattern. Expand the
+          preview to see the final names, including size labels and duplicate numbers.
+        </p>
+        <p>
           <strong>Batch</strong> applies one image’s settings or a preset to a selection, matches
           framing, retries failures and downloads a ZIP (up to 200 MB), a labelled contact sheet or
           a sprite sheet with a JSON atlas. It can leave out images whose quality check found
@@ -194,6 +228,13 @@ function Guide() {
       </DocSection>
 
       <DocSection title="Save for later">
+        <p>
+          Choose <strong>Save workspace → Save project</strong> to move your edits to another
+          device. Select <strong>Open project</strong> in an empty workspace. A .cutout file
+          includes original images and metadata, results, backgrounds, logos and current edits. It
+          can hold 15 raster images, 250 MB total, 8 MB of settings and 100,000 brush and selection
+          points. Unfinished removals reopen paused. Undo history and temporary variants stay out.
+        </p>
         <p>
           <strong>Save workspace</strong> keeps one workspace in this browser on this device: your
           original files (with any location or camera details they contain), results and settings,
@@ -224,9 +265,10 @@ function Guide() {
           instead of downloading anything.
         </p>
         <p>
-          Once the models are downloaded, an open tab keeps working offline. A new visit or a reload
-          needs the network. <strong>On-device models</strong>, on the start screen and in Info,
-          downloads models ahead of time or clears them to free space.
+          On HTTPS or localhost, choose <strong>On-device models → Save app offline</strong> while
+          connected. Download the models you need separately and check for verified files before
+          going offline. Reopen the same site in this browser without launch parameters. If the
+          browser clears files, reconnect to repair the app or download missing models again.
         </p>
       </DocSection>
 

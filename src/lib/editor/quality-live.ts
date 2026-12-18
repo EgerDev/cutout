@@ -39,6 +39,7 @@ export async function editedAlpha(
         background: { type: "transparent" },
         exportFormat: "png",
         shadow: false,
+        watermarkPng: null,
         matchBackground: false,
         toneEnabled: false,
       },

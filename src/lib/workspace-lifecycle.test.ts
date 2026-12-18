@@ -41,6 +41,7 @@ function restoreStore(t: TestContext) {
   let state = {
     items: [],
     settings: {},
+    variants: [],
     past: [],
     future: [],
     reset() {
@@ -371,6 +372,7 @@ for (const mutation of ["delete", "replace", "clear"] as const) {
     let state = {
       items: [],
       settings: {},
+      variants: [],
       past: [],
       future: [],
       reset() {
@@ -394,6 +396,7 @@ for (const mutation of ["delete", "replace", "clear"] as const) {
     state = {
       ...state,
       settings: { ...state.settings, [item.id]: { ...state.settings[item.id]!, feather: 2 } },
+      variants: [{ id: item.id, result: item.resultBlob!, settings: originalSettings[item.id]! }],
       past: [{ settings: originalSettings, key: "feather", time: 0 }],
     };
     assert.equal(hasUnsavedWork(state), true);
@@ -412,6 +415,9 @@ for (const mutation of ["delete", "replace", "clear"] as const) {
       new Uint8Array(jpeg),
     );
     assert.equal(hasUnsavedWork(state), true, "detachment does not save a new edit");
+    assert.equal(state.variants[0]!.result, state.items[0]!.resultBlob);
+    assert.equal(state.variants[0]!.settings, state.past[0]!.settings[item.id]);
+    assert.ok(!("variants" in snapshotSession(state)));
     assert.deepEqual(
       [...reads.values()],
       [1, 1, 1],
