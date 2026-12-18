@@ -81,7 +81,7 @@
     "sharp": "^0.35.5",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.56.1",
-    "vite": "^8.2.4"
+    "vite": "^8.2.6"
   },
   "engines": {
     "node": ">=24 <27"
@@ -90,13 +90,13 @@
     "sharp": "^0.35.5",
     "onnxruntime-node": "1.30.0",
     "eslint": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.18"
     },
     "@eslint/config-array": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.18"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.18"
     }
   }
 }

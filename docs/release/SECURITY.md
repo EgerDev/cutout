@@ -187,6 +187,19 @@ Pinned versions that matter to the runtime, and why they stay:
   because Nitro emits shipped server code.
 - `sharp` `^0.35.5` is dev-only and overridden so it is not floated by a parent.
 
+### 18 December 2026 dependency fixes
+
+The lockfile at `033577a` had four open Dependabot alerts. Vite `8.2.6` fixes
+[development server code execution](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
+The three scoped minimatch overrides now use `11.0.18` for the
+[matcher cache fix](https://github.com/advisories/GHSA-3924-r96c-gp9w).
+All copies of semver moved to `6.3.2` or `7.8.6` for the
+[range parsing fix](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+
+With Node 24.22.0 and npm 11.19.1, both `npm audit` and `npm audit --omit=dev`
+reported zero vulnerabilities for lockfile SHA-256
+`6c9651a510169af716306a552f4c665651966a940e82921aba688b2deb725d53`.
+
 ## GitHub Actions, rules, and security settings
 
 Compared with `docs/github-settings.md`. Nothing here was changed.

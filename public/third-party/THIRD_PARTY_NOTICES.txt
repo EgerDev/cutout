@@ -1161,7 +1161,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-@oxc-project/types 0.148.0
+@oxc-project/types 0.156.0
 License: MIT
 Source: https://github.com/oxc-project/oxc.git
 
@@ -7983,7 +7983,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-rolldown 1.2.7
+rolldown 1.2.19
 License: MIT
 Source: https://github.com/rolldown/rolldown.git
 
@@ -8071,7 +8071,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-semver 6.3.1
+semver 6.3.2
 License: ISC
 Source: https://github.com/npm/node-semver.git
 
@@ -8093,7 +8093,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ==============================================================================
-semver 7.8.5
+semver 7.8.6
 License: ISC
 Source: https://github.com/npm/node-semver.git
 
@@ -8877,7 +8877,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-vite 8.2.4
+vite 8.2.6
 License: MIT
 Source: https://github.com/vitejs/vite.git
 
