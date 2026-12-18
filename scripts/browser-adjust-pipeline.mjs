@@ -26,6 +26,7 @@ before(async () => {
     };
   });
   await page.goto(e2eUrl(url));
+  await page.waitForFunction(() => window.__cutoutTest?.useWorkspace);
   await page.evaluate(async (base) => {
     window.pipeline = {
       canvas: await import(`${base}/src/lib/editor/canvas.ts`),
