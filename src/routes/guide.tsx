@@ -177,9 +177,10 @@ function Guide() {
           </li>
           <li>
             For an editable mask, choose <strong>Download format → Mask</strong>. This grayscale PNG
-            keeps the original coordinates and soft edges after brush edits. White keeps pixels,
-            black removes them and grey keeps partial transparency. Framing and decorations stay
-            out.
+            keeps the decoded photo’s orientation and soft edges after brush edits. If the full size
+            exceeds this device’s limits, Cutout shows the processed dimensions and scale before you
+            choose whether to download. White keeps pixels, black removes them and grey keeps
+            partial transparency. Framing and decorations stay out.
           </li>
           <li>
             <strong>Copy</strong> puts the cutout on the clipboard; on phones,{" "}

@@ -218,7 +218,7 @@ test("quality decoder failure is visible and retry restores a fresh quality repo
   await page.getByLabel("Export quality", { exact: true }).scrollIntoViewIfNeeded();
   await page
     .getByLabel("Export quality", { exact: true })
-    .getByText(/larger than the source/)
+    .getByText(/enlarged beyond its original pixels/)
     .waitFor({ timeout: 5000 });
   assert.equal(
     await page.getByRole("button", { name: "Retry quality check", exact: true }).count(),

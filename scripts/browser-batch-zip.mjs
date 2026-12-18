@@ -21,9 +21,10 @@ test("ZIP sizes honor edits, flag clipped versions and match both filename previ
     canvas.width = canvas.height = 640;
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#ff0000";
-    ctx.fillRect(230, 140, 90, 360);
+    // Near-native height keeps the fitted square and portrait below the upscaling threshold.
+    ctx.fillRect(162, 4, 158, 632);
     ctx.fillStyle = "#0000ff";
-    ctx.fillRect(320, 140, 90, 360);
+    ctx.fillRect(320, 4, 158, 632);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve));
     const items = ["Hat.png", "hat.jpg", "coat.png"].map((name) => ({
       name,
@@ -115,4 +116,49 @@ test("ZIP sizes honor edits, flag clipped versions and match both filename previ
   await dialog.getByLabel("Filename pattern").fill("x".repeat(100));
   await page.setViewportSize({ width: 320, height: 740 });
   assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), "mobile layout");
+});
+
+test("skip warnings keeps a padded landscape square and omits a genuinely enlarged subject", async (t) => {
+  const browser = await launchChrome();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(e2eUrl(url));
+  await page.waitForFunction(() => window.__cutoutTest?.useWorkspace);
+  await page.evaluate(async () => {
+    const items = await Promise.all(
+      ["wide", "small"].map(async (id) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1000;
+        canvas.height = 500;
+        const width = id === "wide" ? 900 : 400;
+        canvas.getContext("2d").fillRect((1000 - width) / 2, 50, width, 400);
+        const resultBlob = await new Promise((resolve) => canvas.toBlob(resolve));
+        const name = id + ".png";
+        return {
+          id,
+          name,
+          source: new File([resultBlob], name, { type: "image/png" }),
+          sourceUrl: URL.createObjectURL(resultBlob),
+          resultUrl: URL.createObjectURL(resultBlob),
+          resultBlob,
+          preview: null,
+          width: 1000,
+          height: 500,
+          status: "done",
+        };
+      }),
+    );
+    window.__cutoutTest.useWorkspace.setState({ items, activeId: "wide", phase: "result" });
+  });
+  await page.getByRole("button", { name: "Batch (2)" }).click();
+  const dialog = page.getByRole("dialog", { name: "Batch images" });
+  await dialog.getByLabel("Square · 1:1").check();
+  await dialog.getByLabel("Skip images with quality warnings in ZIP").check();
+  const list = dialog.locator('ol[aria-label="Whole batch filenames"] li');
+  await list.filter({ hasText: "wide-cutout-square.png" }).waitFor({ state: "attached" });
+  assert.deepEqual(await list.allTextContents(), ["wide-cutout-square.png"]);
+  const download = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "Download all ZIP" }).click();
+  const entries = unzipSync(await readFile(await (await download).path()));
+  assert.deepEqual(Object.keys(entries), ["wide-cutout-square.png"]);
 });

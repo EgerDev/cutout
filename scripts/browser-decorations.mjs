@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import sharp from "sharp";
@@ -157,6 +158,15 @@ test("marketplace guides mark the actual image and fit restores a safe compositi
   });
   assert.equal(await guide.evaluate((el) => el.style.inset), "10%");
   await page.getByLabel("Padding", { exact: true }).fill("0");
+  await page.evaluate(() =>
+    window.__cutoutTest.useWorkspace.getState().changeEdit({
+      sticker: true,
+      stickerPadding: 0,
+      stickerWidth: 80,
+      exportWidth: 500,
+      exportHeight: 500,
+    }),
+  );
   const issues = () =>
     page.evaluate(async () => {
       const { inspectEditedQuality } = await import("/src/lib/editor/quality-live.ts");
@@ -171,4 +181,90 @@ test("marketplace guides mark the actual image and fit restores a safe compositi
   assert.ok(!(await issues()).includes("safe-area"));
   await button(page, "Show margin").click();
   assert.equal(await guide.count(), 0);
+});
+
+test("mask follows the clean aperture and quarter turn of a portrait HEIC", async (t) => {
+  // Add an essential irot property after the fixture's 64 × 48 crop of a 64 × 64 image.
+  const bytes = await readFile(new URL("../src/lib/fixtures/tiny.heic", import.meta.url));
+  const ipma = bytes.indexOf("ipma");
+  const mdat = bytes.indexOf("mdat");
+  const rotate = Buffer.from([0, 0, 0, 9, 105, 114, 111, 116, 1]);
+  for (const [box, delta] of [
+    ["meta", 10],
+    ["iprp", 10],
+    ["ipco", 9],
+    ["ipma", 1],
+  ]) {
+    const offset = bytes.indexOf(box) - 4;
+    bytes.writeUInt32BE(bytes.readUInt32BE(offset) + delta, offset);
+  }
+  bytes.writeUInt32BE(mdat + 4 + 10, bytes.indexOf("iloc") + 16);
+  bytes[ipma + 14]++;
+  const portrait = Buffer.concat([
+    bytes.subarray(0, ipma - 4),
+    rotate,
+    bytes.subarray(ipma - 4, mdat - 4),
+    Buffer.from([0x86]),
+    bytes.subarray(mdat - 4),
+  ]);
+  const page = await workspace(t);
+  const sizes = await page.evaluate(
+    async ({ bytes, settings }) => {
+      const { processable, pngSize } = await import("/src/lib/editor/canvas.ts");
+      const { encodeMask } = await import("/src/lib/editor/mask-export.ts");
+      const source = new File(
+        [Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))],
+        "portrait.heic",
+        { type: "image/heic" },
+      );
+      const result = await processable(source);
+      const mask = await encodeMask({ source, result, settings });
+      return [await pngSize(result), mask && (await pngSize(mask))];
+    },
+    { bytes: portrait.toString("base64"), settings: defaults },
+  );
+  assert.deepEqual(sizes, [
+    { width: 48, height: 64 },
+    { width: 48, height: 64 },
+  ]);
+});
+
+test("iOS 17 mask export offers the processed size and respects cancellation", async (t) => {
+  const page = await browser.newPage({
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+  });
+  t.after(() => page.close());
+  await page.goto(e2eUrl(url));
+  const source = await sharp({
+    create: { width: 6000, height: 4000, channels: 3, background: "red" },
+  })
+    .png()
+    .toBuffer();
+  const result = await page.evaluate(
+    async ({ bytes, settings }) => {
+      const { encodeMask } = await import("/src/lib/editor/mask-export.ts");
+      const { pngSize } = await import("/src/lib/editor/canvas.ts");
+      const source = new File([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], "large.png", {
+        type: "image/png",
+      });
+      const c = document.createElement("canvas");
+      c.width = 3000;
+      c.height = 2000;
+      c.getContext("2d").fillRect(0, 0, 1500, 2000);
+      const result = await new Promise((resolve) => c.toBlob(resolve));
+      const input = { source, result, settings };
+      let message;
+      const cancelled = await encodeMask(input, undefined, (text) => {
+        message = text;
+        return false;
+      });
+      const mask = await encodeMask(input, undefined, () => true);
+      return { message, cancelled: cancelled === null, size: await pngSize(mask) };
+    },
+    { bytes: source.toString("base64"), settings: defaults },
+  );
+  assert.equal(result.cancelled, true);
+  assert.match(result.message, /6000 × 4000.*3000 × 2000.*50%/);
+  assert.deepEqual(result.size, { width: 3000, height: 2000 });
 });

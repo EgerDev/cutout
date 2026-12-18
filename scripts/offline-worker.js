@@ -81,6 +81,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("message", (event) => {
+  if (event.origin !== self.location.origin) return;
   const port = event.ports[0];
   if (!port || !["check", "repair"].includes(event.data)) return;
   event.waitUntil(

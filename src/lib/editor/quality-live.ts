@@ -11,13 +11,13 @@ export async function inspectEditedQuality(
   sourceHeight: number,
   signal?: AbortSignal,
 ) {
-  const { alpha, width, height } = await editedAlpha(result, source, settings, 256, signal);
+  const probe = await editedAlpha(result, source, settings, 256, signal);
   signal?.throwIfAborted();
   const encoded =
     settings.targetKB === null
       ? undefined
       : await encodeExportFile({ result, source, settings }, signal);
-  return inspectQuality({ alpha, width, height, sourceWidth, sourceHeight, settings, encoded });
+  return inspectQuality({ ...probe, sourceWidth, sourceHeight, settings, encoded });
 }
 
 export async function editedAlpha(
@@ -30,6 +30,7 @@ export async function editedAlpha(
   // Framing warnings describe the output. The source matte can touch its original
   // border while fitting comfortably inside a padded preset (or the reverse).
   const { renderCanvas } = await import("./render.ts");
+  let placementSize: { width: number; height: number } | undefined;
   const canvas = await renderCanvas(
     {
       result,
@@ -44,7 +45,14 @@ export async function editedAlpha(
         toneEnabled: false,
       },
     },
-    { maxSide: max, matteMaxSide: MATTE_PREVIEW_MAX, signal },
+    {
+      maxSide: max,
+      matteMaxSide: MATTE_PREVIEW_MAX,
+      signal,
+      onPlacement(width, height) {
+        placementSize = { width, height };
+      },
+    },
   );
   try {
     const width = canvas.width,
@@ -54,7 +62,7 @@ export async function editedAlpha(
     const pixels = context.getImageData(0, 0, width, height).data;
     const alpha = new Uint8Array(width * height);
     for (let p = 0; p < alpha.length; p++) alpha[p] = pixels[p * 4 + 3] ?? 0;
-    return { alpha, width, height };
+    return { alpha, width, height, placementSize };
   } finally {
     canvas.width = 0;
     canvas.height = 0;

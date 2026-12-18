@@ -213,6 +213,11 @@ for (const format of ["PNG", "TIFF"])
     const browser = await launchChrome();
     try {
       const page = await browser.newPage();
+      // The 100 MP control exercises the 96 MP desktop budget. Small Linux
+      // runners report 4 GB and would correctly refuse it under the 32 MP budget.
+      await page.addInitScript(() =>
+        Object.defineProperty(navigator, "deviceMemory", { value: 8 }),
+      );
       await page.goto(`${appUrl}/?e2e`);
       await page.waitForFunction(() => window.__cutoutTest?.useWorkspace);
       const result = await page.evaluate(

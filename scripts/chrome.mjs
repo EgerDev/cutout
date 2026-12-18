@@ -1,4 +1,4 @@
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { createRequire } from "node:module";
 
 const { version: playwrightVersion } = createRequire(import.meta.url)("playwright/package.json");
@@ -47,6 +47,12 @@ export function bypassCsp(browser) {
   return browser;
 }
 
+// On Linux Playwright uses WebKitGTK with a display and WPE in headless mode.
+const gtk = process.platform === "linux" && process.env.CUTOUT_WEBKIT_GTK === "1";
+export function launchWebKit() {
+  return webkit.launch({ headless: !gtk });
+}
+
 /** A closed Linux WPE target is a coverage omission. The strict gate rejects its skip.
  * Playwright 1.63 / Noble arm64 produced a WPE compositor SIGSEGV even with one Skia painter.
  * Keep explicit page crashes as failures and let healthy sibling browsers finish.
@@ -54,6 +60,7 @@ export function bypassCsp(browser) {
 export function webkitCrashed(error) {
   return (
     process.platform === "linux" &&
+    !gtk &&
     error?.code !== "ERR_ASSERTION" &&
     /^(?:[\w.]+: )?Target page, context or browser has been closed(?:$|\n)/.test(error?.message)
   );

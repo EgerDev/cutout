@@ -23,13 +23,34 @@ const keys = (page) =>
 // A service worker can have its own network context. Drop the connection at the origin too.
 // Simulate another release by changing the worker identity and optionally corrupting one file.
 async function deployment(t) {
+  // Only the trusted production build supplies upstream URLs. A client can
+  // select a listed file but cannot add a path, change the host or follow a redirect.
+  const worker = await fetch(new URL("/cutout-sw.js", production), { redirect: "error" });
+  const manifest = /^const CONFIG = (.+);$/m.exec(await worker.text());
+  assert.ok(manifest, "production worker manifest");
+  const paths = [
+    ...Object.keys(JSON.parse(manifest[1]).files),
+    "/cutout-sw.js",
+    "/version.json",
+    "/sample.jpg?src=private",
+  ];
+  const routes = new Map(
+    paths.map((path) => {
+      const target = new URL(path, production);
+      assert.equal(target.origin, new URL(production).origin);
+      return [path, () => fetch(target, { redirect: "error" })];
+    }),
+  );
   const state = { offline: false, next: false, broken: false };
   const server = createServer(async (req, res) => {
     if (state.offline) return req.socket.destroy();
     try {
-      const upstream = new URL(req.url, production);
-      assert.equal(upstream.origin, new URL(production).origin);
-      const response = await fetch(upstream, { redirect: "manual" });
+      const upstream = routes.get(req.url);
+      if (req.method !== "GET" || !upstream) {
+        res.writeHead(404).end();
+        return;
+      }
+      const response = await upstream();
       const headers = new Headers(response.headers);
       for (const key of ["content-length", "content-encoding", "transfer-encoding", "connection"])
         headers.delete(key);
@@ -61,6 +82,7 @@ test(
   { timeout: 600_000 },
   async (t) => {
     const { url, state } = await deployment(t);
+    assert.equal((await fetch(new URL("/unlisted", url))).status, 404);
     const profile = await mkdtemp(join(tmpdir(), "cutout-offline-"));
     const launch = () =>
       launchChromeContext(profile, { bypassCSP: false, args: ["--disable-gpu"] });
@@ -101,7 +123,8 @@ test(
       const parsed = new URL(entry);
       assert.equal(parsed.origin, new URL(url).origin);
       assert.equal(parsed.search, "");
-      assert.doesNotMatch(parsed.pathname, /model[s]?\/|\.onnx|version\.json|third-party|\.map$/);
+      assert.doesNotMatch(parsed.pathname, /models?\/|version\.json|third-party/);
+      assert.doesNotMatch(parsed.pathname, /\.(?:map|onnx)$/);
       return parsed.pathname;
     });
     assert.ok(paths.includes("/"));

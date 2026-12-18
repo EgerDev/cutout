@@ -254,8 +254,9 @@ export function downloadActions(
         const blob = await encodeMask(
           { result: item.resultBlob, source: item.source, settings: activeSettings(state) },
           signal,
+          (message) => current() && window.confirm(message),
         );
-        if (!current()) return;
+        if (!blob || !current()) return;
         const name = resultFilename(item.name, "png").replace(/-cutout\.png$/, "-mask.png");
         set({ errorMessage: downloadBlob(blob, name) ? null : messageFor("download") });
       } catch (error) {

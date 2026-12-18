@@ -1,7 +1,7 @@
 import { test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { chromium, webkit, devices } from "playwright";
-import { bypassCsp, launchChrome, tolerantTest } from "./chrome.mjs";
+import { bypassCsp, launchChrome, launchWebKit, tolerantTest } from "./chrome.mjs";
 // An "iPhone: …" (WebKit) test skips if Linux WPE WebKit crashes.
 const test = tolerantTest(nodeTest, (name) => name.startsWith("iPhone:"));
 import { appCandidates, e2eUrl } from "./app-url.mjs";
@@ -10,7 +10,7 @@ const url = await requireCutout(appCandidates("http://127.0.0.1:8080/"));
 async function open(t, browserType, device, run) {
   const browser = await (browserType === chromium
     ? launchChrome()
-    : browserType.launch({}).then(bypassCsp));
+    : launchWebKit().then(bypassCsp));
   try {
     const page = await browser.newPage(
       typeof device === "string" ? { ...devices[device] } : device,
@@ -112,10 +112,16 @@ for (const [name, browserType, device] of [
       await page.setViewportSize({ width: 844, height: 390 });
       const dialog = page.getByRole("dialog");
       await dialog.waitFor();
+      // With mobile emulation, GTK applies the previous viewport to CSS.
+      // Send one more resize and verify the actual layout viewport before measuring.
+      if (process.env.CUTOUT_WEBKIT_GTK === "1" && browserType === webkit)
+        await page.setViewportSize({ width: 844, height: 391 });
+      await page.waitForFunction(() => matchMedia("(width: 844px) and (height: 390px)").matches);
+      await settled(dialog);
       assert.equal(
         await dialog.evaluate((e) => {
           const r = e.getBoundingClientRect();
-          return r.x >= 0 && r.y >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+          return r.x >= 0 && r.y >= 0 && r.right <= 844 + 1 && r.bottom <= 390 + 1;
         }),
         true,
       );
@@ -167,6 +173,16 @@ for (const [name, browserType, device, share] of [
       const touch = typeof device === "string";
       const press = (locator) => (touch ? locator.tap() : locator.click());
       await upload(page, touch);
+      if (!touch) {
+        // Exercise wider text metrics even on a runner with narrow system fonts.
+        await page.getByRole("button", { name: "Save", exact: true }).waitFor();
+        const wider = await page.addStyleTag({
+          content: ".app-header * { letter-spacing: 0.08em !important }",
+        });
+        const guide = await page.locator(".app-header a").boundingBox();
+        assert.ok(guide.x >= 0 && guide.x + guide.width <= 320, "Guide fits the narrow header");
+        await wider.evaluate((node) => node.remove());
+      }
       const inner = await page.evaluate(() => innerHeight);
       for (const [tool, canvasName, close] of [
         ["Brush", "Erase brush canvas", "Close brush"],
@@ -199,9 +215,13 @@ for (const [name, browserType, device, share] of [
           action.y >= 0 && action.y + action.height <= inner + 1,
           `${tool}: Apply in view (${action.y} of ${inner})`,
         );
-        assert.equal(
-          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-          true,
+        const widths = await page.evaluate(() => ({
+          document: document.documentElement.scrollWidth,
+          viewport: innerWidth,
+        }));
+        assert.ok(
+          widths.document <= widths.viewport,
+          `${tool}: document ${widths.document}px in ${widths.viewport}px viewport`,
         );
         await press(page.getByRole("button", { name: close, exact: true }));
         await dialog.waitFor({ state: "detached" });

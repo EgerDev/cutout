@@ -41,6 +41,8 @@ export async function renderCanvas(
     maxSide?: number;
     matteMaxSide?: number;
     mode?: RenderMode;
+    /** Full output pixels drawn per fraction of the uncropped matte, before rotation. */
+    onPlacement?: (width: number, height: number) => void;
     signal?: AbortSignal;
   }> = {},
 ) {
@@ -75,8 +77,13 @@ export async function renderCanvas(
         ? { x: 0, y: 0, width: matte.width, height: matte.height }
         : matte.bounds;
     const placed = placement(scaleBox(bounds, scale), w, h, s);
-    const frame = s.sticker ? stickerFrame(placed, w, h, s, ratio) : null;
+    const padding = s.preset === "original" || s.preset === "trim" ? 0 : s.padding;
+    const frame = s.sticker ? stickerFrame(placed, w, h, s, ratio, padding) : null;
     const dest = frame?.box ?? placed;
+    options.onPlacement?.(
+      (dest.width / w) * out.width * (matte.width / Math.max(1, bounds.width)),
+      (dest.height / h) * out.height * (matte.height / Math.max(1, bounds.height)),
+    );
     await paintPlate(
       ctx,
       w,

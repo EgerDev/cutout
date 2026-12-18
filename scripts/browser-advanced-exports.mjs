@@ -10,8 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { deflateSync } from "node:zlib";
-import { webkit } from "playwright";
-import { bypassCsp, launchChrome, skipClosedWebkitLeg, webkitCrashed } from "./chrome.mjs";
+import {
+  bypassCsp,
+  launchChrome,
+  launchWebKit,
+  skipClosedWebkitLeg,
+  webkitCrashed,
+} from "./chrome.mjs";
 
 const appUrl = verifiedAppUrl;
 const transparentAvifMessage = "This browser cannot preserve transparency in AVIF. Choose PNG.";
@@ -151,7 +156,7 @@ const drawing = (blocks, entities) =>
 
 for (const mode of ["worker painting", "page painting", "workers unavailable"]) {
   test(`DXF nested rotated inserts preserve their geometry with ${mode}`, async () => {
-    const browser = mode === "page painting" ? await webkit.launch() : await launchChrome();
+    const browser = mode === "page painting" ? await launchWebKit() : await launchChrome();
     try {
       const page = await browser.newPage();
       if (mode === "workers unavailable") {
@@ -688,7 +693,7 @@ async function exportGrid(page, sizes, mimes) {
 }
 
 test("WebKit HEIC keeps alpha at formerly blank sizes; transparent AVIF is safely refused (S3-C-PLATFORM-01)", async (t) => {
-  const browser = bypassCsp(await webkit.launch());
+  const browser = bypassCsp(await launchWebKit());
   try {
     const page = await browser.newPage();
     await page.goto(appUrl);
@@ -733,7 +738,7 @@ test("an AVIF or HEIC export that decodes wrong is refused, not reported as save
   const outcomes = [];
   for (const [name, launch, mime] of [
     ["Chrome", () => launchChrome(), "image/avif"],
-    ["WebKit", async () => bypassCsp(await webkit.launch()), "image/heic"],
+    ["WebKit", async () => bypassCsp(await launchWebKit()), "image/heic"],
   ]) {
     const browser = await launch();
     try {
@@ -780,7 +785,7 @@ test("an AVIF or HEIC export that decodes wrong is refused, not reported as save
 });
 
 for (const [name, launch] of [
-  ["WebKit", async () => bypassCsp(await webkit.launch())],
+  ["WebKit", async () => bypassCsp(await launchWebKit())],
   ["Chrome", () => launchChrome()],
 ])
   test(`${name} HEIC export verifies the encoder refusal or the decoded file (S3-C-PLATFORM-01)`, async (t) => {
@@ -854,7 +859,7 @@ for (const [name, launch] of [
 test("HEIC and opaque AVIF pass tiny/odd checks; nonconforming AVIF alpha is refused (S3-C-PLATFORM-01)", async (t) => {
   for (const [name, launch] of [
     ["Chrome", () => launchChrome()],
-    ["WebKit", async () => bypassCsp(await webkit.launch())],
+    ["WebKit", async () => bypassCsp(await launchWebKit())],
   ]) {
     const browser = await launch();
     try {
@@ -940,7 +945,7 @@ test("HEIC and opaque AVIF pass tiny/odd checks; nonconforming AVIF alpha is ref
 test("textured HEIC cutouts export at all search qualities; nonconforming AVIF is refused (S3-C-PLATFORM-01)", async (t) => {
   for (const [name, launch] of [
     ["Chrome", () => launchChrome()],
-    ["WebKit", async () => bypassCsp(await webkit.launch())],
+    ["WebKit", async () => bypassCsp(await launchWebKit())],
   ]) {
     const browser = await launch();
     try {

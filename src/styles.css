@@ -1174,6 +1174,22 @@ canvas.stage-photo {
   }
 }
 
+/* At 400% zoom the desktop header still has a keyboard shortcuts button.
+   Keep the 44px targets and make room for wider system fonts. */
+@media (max-width: 360px) {
+  .app-header {
+    padding-left: max(0.5rem, env(safe-area-inset-left));
+    padding-right: max(0.5rem, env(safe-area-inset-right));
+  }
+  .app-header > button {
+    min-width: 44px;
+    justify-content: center;
+  }
+  .app-header .header-brand-name {
+    display: none;
+  }
+}
+
 @media (orientation: landscape) and (max-height: 500px) {
   .idle-shell ~ footer.absolute {
     position: relative;

@@ -20,6 +20,7 @@ export function inspectQuality(input: {
   readonly sourceWidth: number;
   readonly sourceHeight: number;
   readonly settings: EditSettings;
+  readonly placementSize?: Readonly<{ width: number; height: number }>;
   readonly encoded?: Readonly<{
     width: number;
     height: number;
@@ -126,13 +127,13 @@ export function inspectQuality(input: {
       control: "feather",
     });
 
-  const outW = settings.exportWidth ?? input.sourceWidth;
-  const outH = settings.exportHeight ?? input.sourceHeight;
+  const outW = input.placementSize?.width ?? settings.exportWidth ?? input.sourceWidth;
+  const outH = input.placementSize?.height ?? settings.exportHeight ?? input.sourceHeight;
   if (outW > input.sourceWidth * 1.02 || outH > input.sourceHeight * 1.02)
     issues.push({
       id: "upscale",
       severity: "medium",
-      message: "Export size is larger than the source and will upsample the cutout.",
+      message: "The subject is enlarged beyond its original pixels and may look soft.",
       control: "size",
     });
 

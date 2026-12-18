@@ -39,7 +39,7 @@ export function AppHeader({
         aria-label={`${APP_NAME} — ${idle ? "new image" : "clear workspace"}`}
       >
         <Mark />
-        {APP_NAME}
+        <span className="header-brand-name">{APP_NAME}</span>
       </button>
       <nav className="pointer-events-auto flex items-center gap-1" aria-label="Workspace">
         <Suspense fallback={null}>

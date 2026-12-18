@@ -4,8 +4,13 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { webkit } from "playwright";
-import { launchChrome, bypassCsp, skipClosedWebkitLeg, tolerateWebkitCrash } from "./chrome.mjs";
+import {
+  launchChrome,
+  launchWebKit,
+  bypassCsp,
+  skipClosedWebkitLeg,
+  tolerateWebkitCrash,
+} from "./chrome.mjs";
 import { testNativeDecoders } from "./native-decoders.mjs";
 import { requireCutout } from "./require-server.mjs";
 import { appCandidates } from "./app-url.mjs";
@@ -40,7 +45,7 @@ async function decoded(page, bytes, width, height) {
 
 for (const [encoder, launch] of [
   ["Chrome", launchChrome],
-  ["WebKit", async () => bypassCsp(await webkit.launch())],
+  ["WebKit", async () => bypassCsp(await launchWebKit())],
 ])
   test(`${encoder} opaque AVIF without auxiliary items preserves edges across native decoders (S3-C-PLATFORM-07)`, async (t) => {
     const samples = [];
@@ -113,7 +118,7 @@ for (const [encoder, launch] of [
 
     const decoders = [
       ["Chrome", launchChrome],
-      ["WebKit", async () => bypassCsp(await webkit.launch())],
+      ["WebKit", async () => bypassCsp(await launchWebKit())],
     ].map(([name, launch]) => ({
       name,
       open: async () => {
@@ -169,7 +174,7 @@ for (const [encoder, launch] of [
 test("native HEIC small/extreme sizes either encode or report dimensions and retain the failure (S3-C-PLATFORM-08)", async (t) => {
   for (const [name, launch] of [
     ["Chrome", launchChrome],
-    ["WebKit", async () => bypassCsp(await webkit.launch())],
+    ["WebKit", async () => bypassCsp(await launchWebKit())],
   ]) {
     const browser = await launch();
     try {
@@ -243,7 +248,7 @@ test("workspace refuses blank/corrupt exports with specific UI copy and no downl
   for (const [name, format, launch] of [
     ["Chrome", "avif", launchChrome],
     ["Chrome", "heic", launchChrome],
-    ["WebKit", "heic", async () => bypassCsp(await webkit.launch())],
+    ["WebKit", "heic", async () => bypassCsp(await launchWebKit())],
   ]) {
     const browser = await launch();
     try {
@@ -369,7 +374,7 @@ test("workspace refuses blank/corrupt exports with specific UI copy and no downl
 test("a real failed capability import is safe for shared callers without claiming browser cache recovery (FINISH-03)", async (t) => {
   for (const [name, launch] of [
     ["Chrome", launchChrome],
-    ["WebKit", async () => bypassCsp(await webkit.launch())],
+    ["WebKit", async () => bypassCsp(await launchWebKit())],
   ]) {
     const browser = await launch();
     try {
@@ -429,7 +434,7 @@ test("a real failed capability import is safe for shared callers without claimin
 test("workspace contains native AVIF transparency before Blob/download/share and keeps PNG copy", async (t) => {
   for (const [name, launch] of [
     ["Chrome", launchChrome],
-    ["WebKit", async () => bypassCsp(await webkit.launch())],
+    ["WebKit", async () => bypassCsp(await launchWebKit())],
   ]) {
     const browser = await launch();
     try {

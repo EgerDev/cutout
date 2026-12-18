@@ -102,3 +102,16 @@ test("saved edits reject arbitrary logo URLs and malformed or oversized data", (
     );
   }
 });
+
+test("a wide sticker respects the requested outside margin with no extra gap", () => {
+  const { box, radius } = stickerFrame(
+    { x: 50, y: 50, width: 400, height: 400 },
+    500,
+    500,
+    { ...defaults, stickerWidth: 80, stickerPadding: 0 },
+    1,
+    10,
+  );
+  assert.equal(box.x - radius, 50);
+  assert.equal(box.y + box.height + radius, 450);
+});

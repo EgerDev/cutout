@@ -1,5 +1,13 @@
 # Linux browser verification
 
+## Running mobile and formats on Linux
+
+The GitHub wrapper uses WebKitGTK under Xvfb for the mobile and formats suites when `xvfb-run` is installed. Install the pinned Playwright browsers with their Linux dependencies and ensure `xauth` is on the path. Chromium keeps its usual headless launcher. A GTK renderer closure fails the test. The wrapper still rejects missing coverage, including WPE closure skips on hosts without Xvfb.
+
+Run `bash scripts/linux-ci-suite.sh mobile` against the production server and `bash scripts/linux-ci-suite.sh formats` against Vite. Set `RUNNER_TEMP` to a writable log directory, `APP_URL` to the corresponding server URL and `CUTOUT_REQUIRE_E2E=1`. For production, set `CUTOUT_EXPECT_COMMIT` to the build SHA.
+
+Playwright 1.63.0 on Noble arm64 with GTK and mobile emulation reports the new window dimensions one resize before CSS sees them. The rotation test delivers a second resize and requires a CSS viewport of 844 × 390 before checking the brush dialog. This emulation does not establish native iPhone behavior.
+
 ## Hosted CI
 
 GitHub marked the November 7 run of `3b18556a3f67658849967cd1350c47859dc2b0e9` successful on Ubuntu 24.04 x64, runner image `20261101.360.1`, Node 24.22.2. Replaying the saved output for all 15 npm suites under the revised verifier rejects six suites. [Original run and logs](https://github.com/EgerDev/cutout/actions/runs/42352387027)
@@ -54,7 +62,7 @@ On November 28 UTC the pinned Noble arm64 image ran the same browser assertions 
 | Dev UI audit, including nine persistent WebKit cases                                      |     25 |      0 |       0 |
 | Production mobile emulation                                                               |      3 |      1 |       0 |
 
-In the iPhone mobile case, the brush stroke and alpha checks passed. After switching to an 844 × 390 viewport, the brush dialog failed the assertion that all its edges fit within the viewport. The Android control and both iPhone share cases passed. The strict verifier rejected the mobile suite. This was an assertion failure with no reported renderer crash. The initial formats trial passed. The candidate CI launcher run lost the execution context during the mixed-browser AVIF workspace test. Its log does not establish the cause. Required CI continues to exercise headless WPE.
+In the iPhone mobile case, the brush stroke and alpha checks passed. After switching to an 844 × 390 viewport, the brush dialog failed the assertion that all its edges fit within the viewport. The Android control and both iPhone share cases passed. The strict verifier rejected the mobile suite. This was an assertion failure with no reported renderer crash. The initial formats trial passed. The candidate CI launcher run lost the execution context during the mixed-browser AVIF workspace test. Its log does not establish the cause. Required CI still used headless WPE at the time of that trial.
 
 Separately, the full WPE formats run recorded in `74af885` served application commit `154fe84`, passed 33 tests and lost one WebKit target. The strict verifier exited 1. Earlier WPE production ingest trials still failed with Skia CPU rendering or one painting thread. A WPEWebProcess core recorded SIGSEGV on the compositor thread. The cause of the historical hosted x64 failures remains unverified.
 

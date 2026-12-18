@@ -8,8 +8,11 @@ export function stickerFrame(
   h: number,
   settings: Decorations,
   ratio: number,
+  padding = 0,
 ) {
-  const side = Math.min(w, h);
+  // Reserve the stroke inside the padded frame. Shrinking relative to the
+  // entire canvas would spend part of the requested margin on the outline.
+  const side = Math.min(w, h) * (1 - (2 * padding) / 100);
   const space = settings.stickerWidth + settings.stickerPadding;
   const unit = Math.min(ratio, (side * 0.4) / space);
   const scale = 1 - (2 * space * unit) / side;
