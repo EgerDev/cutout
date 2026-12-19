@@ -1,3 +1,4 @@
+import { hasTone } from "./subject-tone.ts";
 import { stripExportMetadata } from "../metadata-client.ts";
 import { formatHasQuality, formatMime } from "../formats.ts";
 import { canvas2d, editedMatte, encodeCanvas, pngSize } from "./canvas.ts";
@@ -17,10 +18,13 @@ function exportsMatteOnly(s: EditSettings) {
     s.background.type === "transparent" &&
     s.preset === "original" &&
     !s.shadow &&
+    !s.sticker &&
+    !s.watermarkPng &&
     s.scale === 100 &&
     s.rotate === 0 &&
     !s.flipX &&
     !s.matchBackground &&
+    !hasTone(s) &&
     s.exportWidth === null &&
     s.exportHeight === null
   );

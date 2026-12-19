@@ -34,6 +34,8 @@ async function preserveRestoredWorkspace(store: WorkspaceStore) {
     blobs.add(item.source);
     if (item.resultBlob) blobs.add(item.resultBlob);
   }
+  for (const { settings } of state.variants)
+    if (settings.backgroundBlob) blobs.add(settings.backgroundBlob);
   for (const map of [state.settings, ...state.past.map((entry) => entry.settings), ...state.future])
     for (const [id, settings] of Object.entries(map))
       if (live.has(id) && settings.backgroundBlob) blobs.add(settings.backgroundBlob);
@@ -88,6 +90,18 @@ async function preserveRestoredWorkspace(store: WorkspaceStore) {
     return settings === entry.settings ? entry : { ...entry, settings };
   });
   const future = current.future.map(mapSettings);
+  // A detached result is the same cutout. Carry its variant across without
+  // minting URLs for backgrounds that have already fallen out of history.
+  const variants = current.variants.map(({ id, result, settings }) => {
+    const background = settings.backgroundBlob && detachedBlobs.get(settings.backgroundBlob);
+    return {
+      id,
+      result: detachedBlobs.get(result) ?? result,
+      settings:
+        settingsCopies.get(settings) ??
+        (background ? { ...settings, backgroundBlob: background } : settings),
+    };
+  });
   let changed =
     settings !== current.settings ||
     past.some((entry, i) => entry !== current.past[i]) ||
@@ -108,7 +122,8 @@ async function preserveRestoredWorkspace(store: WorkspaceStore) {
     };
   });
   // Read the current state after copying: an upload/reset/edit may have happened meanwhile.
-  if (changed) updateSessionReferences(() => store.setState({ items, settings, past, future }));
+  if (changed)
+    updateSessionReferences(() => store.setState({ items, settings, past, future, variants }));
   for (const old of urls.keys()) revoke(old);
 }
 export function resetWorkspace(

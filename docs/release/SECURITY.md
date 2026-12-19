@@ -318,8 +318,17 @@ codec limit, not something this review executed.
 
 Workers are dedicated module workers created from same-origin URLs
 (`removal-worker.ts`, `decode-worker.ts`, `enhance-worker.ts`, `depth-worker.ts`).
-No service worker is registered by the app. The register call in
-`scripts/benchmark-removal.test.mjs` targets that test's own fake server.
+The original baseline used only dedicated workers. Current production builds also
+offer an optional service worker through **Save app offline**. It verifies SHA-256
+digests of allowlisted public files on installation and cache reads and rebuilds
+response headers from trusted build settings. Requests with query strings bypass
+this cache. Models and personal files have separate storage paths. A failed
+installation removes its own cache and leaves the active build intact.
+
+Portable projects have an 8 MB settings limit and a 250 MB total limit. Import
+checks the manifest, point counts, raster content, image dimensions and decodability
+before replacing an empty workspace. Project files carry original metadata and
+should be protected like the source images.
 
 The removal worker's `env` message is `ClientEnv` in `src/lib/device.ts`: user agent,
 touch, and viewport. It does not carry a model host or a model id. Depth loads

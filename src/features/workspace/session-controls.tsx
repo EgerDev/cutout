@@ -14,6 +14,8 @@ import {
   snapshotSession,
   type SavedSession,
 } from "@/lib/editor/session";
+import { downloadBlob } from "@/lib/files";
+import { ProjectOpen } from "./project-open";
 import { EditorDialog } from "./editor-dialog";
 import { markSaved } from "./use-unsaved-guard";
 import {
@@ -132,6 +134,8 @@ export function SessionControls() {
     [busy, setBusy] = useState(false),
     [mounted, setMounted] = useState(false),
     [loading, setLoading] = useState(true);
+  const [projectMessage, setProjectMessage] = useState("");
+  const idle = useWorkspace((s) => s.phase === "idle" && s.items.length === 0);
   const { enabled, saved, status, dirty, externalRevision } = useAutosave();
   const readRequest = externalRevision && !open ? null : externalRevision;
   const checked = useRef(false);
@@ -185,6 +189,33 @@ export function SessionControls() {
       current = false;
     };
   }, [readRequest]);
+  async function saveProject() {
+    setBusy(true);
+    setProjectMessage("Preparing project…");
+    const state = useWorkspace.getState();
+    try {
+      const snapshot = snapshotSession(state);
+      const { writeProject } = await import("@/lib/editor/project");
+      const file = await writeProject(snapshot);
+      if (!alive.current) return;
+      if (!downloadBlob(file, "Cutout.cutout")) {
+        setProjectMessage("Couldn’t start the project download. Try again.");
+        return;
+      }
+      for (const item of state.items)
+        if (item.resultBlob) markSaved(item.resultBlob, state.settings[item.id]);
+      setProjectMessage("Project download started. Check your downloads before closing.");
+    } catch (error) {
+      setProjectMessage(
+        error instanceof Error &&
+          (error.name === "ProjectError" || /^(This workspace|Image settings)/.test(error.message))
+          ? error.message
+          : "Couldn’t save this project. Your open images and edits are still available.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   async function enable() {
     const generation = localWorkspaceGeneration();
     if (
@@ -209,7 +240,7 @@ export function SessionControls() {
   async function clear() {
     if (
       !window.confirm(
-        "Delete the saved workspace from this device? This cannot be undone. The open workspace will stay available.",
+        "Delete the saved workspace and all saved styles from this device? This cannot be undone. The open workspace will stay available.",
       )
     )
       return;
@@ -246,7 +277,10 @@ export function SessionControls() {
         size="sm"
         disabled={!mounted}
         aria-busy={!mounted}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setProjectMessage("");
+          setOpen(true);
+        }}
       >
         <span className="header-label-full">
           {(saved || externalRevision) && !dirty ? "Saved workspace" : "Save workspace"}
@@ -259,11 +293,38 @@ export function SessionControls() {
         open={open}
         onOpenChange={setOpen}
         title="Saved workspace"
-        description="Optionally keep one workspace in this browser on this device."
+        description="Save a project file or keep one workspace in this browser."
       >
-        <p className="mt-4 text-sm text-muted">
-          Saving includes original images, results and current adjustments. It does not include undo
-          history. Browser data can be cleared or evicted; keep downloaded copies of important work.
+        <h3 className="mt-5 text-sm font-semibold">Project file</h3>
+        <p className="mt-1 text-sm text-muted">
+          Take originals, results and edits to another device in a .cutout file. It includes the
+          active variant and original metadata. Undo history is excluded. Unfinished removals open
+          paused.
+        </p>
+        <div className="editor-actions">
+          <Button variant="secondary" disabled={!count || busy} onClick={() => void saveProject()}>
+            Save project
+          </Button>
+          <ProjectOpen
+            disabled={!idle || busy}
+            onBusy={setBusy}
+            onMessage={setProjectMessage}
+            onOpened={() => setOpen(false)}
+          />
+        </div>
+        {projectMessage ? (
+          <p role="status" className="mb-2 text-sm">
+            {projectMessage}
+          </p>
+        ) : null}
+        <p className="text-xs text-muted">
+          Up to 15 raster images, 250 MB total, 8 MB of settings and 100,000 brush and selection
+          points.
+          {count > 0 ? " To open a project, start an empty workspace with the Cutout logo." : ""}
+        </p>
+        <h3 className="mt-5 border-t border-line pt-4 text-sm font-semibold">Local autosave</h3>
+        <p className="mt-1 text-sm text-muted">
+          Keep originals, results and edits on this device. Browser data can be cleared or evicted.
         </p>
         <div className="editor-actions">
           <Button

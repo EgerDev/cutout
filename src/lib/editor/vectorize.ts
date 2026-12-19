@@ -1,7 +1,9 @@
 import tracer, { type TraceOptions } from "imagetracerjs";
+import { applyTone, type SubjectTone } from "./subject-tone.ts";
 import { canvas2d } from "./canvas.ts";
 
 export type VectorOptions = Readonly<{
+  tone?: SubjectTone;
   /** Palette size; flat art rarely needs more than 16. */
   colors?: number;
   /** Smaller is more faithful, larger is smoother (imagetracer ltres/qtres). */
@@ -38,6 +40,7 @@ export function vectorizeRgba(
   // The tracer averages transparent pixels' black RGB into rims; give them the
   // colour of their nearest opaque neighbour first so edges keep their hue.
   const work = new Uint8ClampedArray(data);
+  if (options.tone) applyTone(work, options.tone);
   bleedEdges(work, width, height);
   const traced = tracer.imagedataToTracedata({ width, height, data: work }, traceOptions);
   const filled = tracer.checkoptions(traceOptions);

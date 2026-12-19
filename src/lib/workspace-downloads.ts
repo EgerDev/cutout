@@ -1,5 +1,6 @@
 import { runtime } from "./workspace-runtime";
 import { copyPngOrShare } from "./clipboard";
+import { hasTone } from "./editor/subject-tone";
 import { encodeExport } from "./editor/export";
 import { activeSettings, type Get, type Set } from "./editor/state";
 import { readClient } from "./device";
@@ -31,7 +32,10 @@ function exportMessage(error: unknown, fallback: "export" | "copy" = "export") {
 export function downloadActions(
   get: Get,
   set: Set,
-): Pick<WorkspaceState, "copyActive" | "downloadActive" | "downloadOriginal" | "downloadVector"> {
+): Pick<
+  WorkspaceState,
+  "copyActive" | "downloadActive" | "downloadOriginal" | "downloadVector" | "downloadMask"
+> {
   let copiedTimer = 0,
     savedTimer = 0;
   let activeDownload: object | null = null;
@@ -233,6 +237,33 @@ export function downloadActions(
         }
       }
     },
+    downloadMask: async () => {
+      const state = get();
+      const item = state.items.find((entry) => entry.id === state.activeId);
+      if (state.exporting || !item?.resultBlob) return;
+      const generation = runtime.job;
+      const signal = runtime.runAbort?.signal;
+      const current = () =>
+        generation === runtime.job &&
+        !signal?.aborted &&
+        get().activeId === item.id &&
+        get().items.find((entry) => entry.id === item.id)?.resultBlob === item.resultBlob;
+      set({ exporting: true });
+      try {
+        const { encodeMask } = await import("./editor/mask-export");
+        const blob = await encodeMask(
+          { result: item.resultBlob, source: item.source, settings: activeSettings(state) },
+          signal,
+        );
+        if (!current()) return;
+        const name = resultFilename(item.name, "png").replace(/-cutout\.png$/, "-mask.png");
+        set({ errorMessage: downloadBlob(blob, name) ? null : messageFor("download") });
+      } catch (error) {
+        if (current()) set({ errorMessage: exportMessage(error) });
+      } finally {
+        if (generation === runtime.job) set({ exporting: false });
+      }
+    },
     downloadVector: async () => {
       if (get().exporting) return;
       const generation = runtime.job;
@@ -253,7 +284,10 @@ export function downloadActions(
           tight: false,
           maxSide: MATTE_PREVIEW_MAX,
         });
-        const svg = await vectorizeBlob(matte.blob ?? (await matte.encode()), { colors: 16 });
+        const svg = await vectorizeBlob(matte.blob ?? (await matte.encode()), {
+          colors: 16,
+          tone: hasTone(settings) ? settings : undefined,
+        });
         if (generation !== runtime.job || get().activeId !== item.id) return;
         set({
           errorMessage: downloadBlob(svg, resultFilename(item.name, "svg"))

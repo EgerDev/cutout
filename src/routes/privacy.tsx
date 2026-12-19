@@ -23,7 +23,7 @@ function Privacy() {
   return (
     <DocPage
       title="Privacy"
-      subtitle="What happens to your images, which servers see what when you use Cutout, and what stays in your browser. Effective 2 December 2026."
+      subtitle="What happens to your images, which servers see what when you use Cutout, and what stays in your browser. Effective 18 December 2026."
     >
       <DocSection title="Your images">
         <p>
@@ -33,8 +33,9 @@ function Privacy() {
         </p>
         <p>
           Cutout has no accounts, cookies, analytics, advertising or tracking scripts. When you
-          close or reload the tab, your images and edits are gone unless you saved the workspace
-          (see below).
+          close or reload the tab, only items you chose to save or download remain. A downloaded
+          .cutout project can contain original images and their metadata, results, backgrounds,
+          logos and edits. Treat it like the original photos.
         </p>
       </DocSection>
 
@@ -100,6 +101,15 @@ function Privacy() {
             tabs can detect a conflicting save.
           </li>
           <li>
+            <strong>Saved styles</strong> in <code>cutout.styles.v1</code> in local storage. These
+            hold names, colour settings, backgrounds and framing without images or brush strokes.
+          </li>
+          <li>
+            <strong>Offline app</strong>. Choosing Save app offline installs a service worker and
+            caches verified app files under a versioned <code>cutout-app-</code> name. This cache
+            excludes personal images, project files and URLs with query parameters.
+          </li>
+          <li>
             <strong>Downloaded models</strong>, in the browser&apos;s cache (
             <code>transformers-cache</code>), so they are not downloaded again.
           </li>
@@ -127,15 +137,15 @@ function Privacy() {
         <p>
           Open <em>Saved workspace</em> in the header and choose <em>Delete saved workspace</em> (or{" "}
           <em>Clear local workspace data</em> when nothing is saved). This deletes the whole{" "}
-          <code>cutout-workspace</code> database and the <code>cutout.saved</code>, enhance-timing
-          and WebGPU entries in local storage. A random deletion receipt remains so other open tabs
-          cannot restore a deleted copy through a delayed autosave. It contains no images or
-          settings.
+          <code>cutout-workspace</code> database, saved styles and the <code>cutout.saved</code>,
+          enhance-timing and WebGPU entries in local storage. A random deletion receipt remains so
+          other open tabs cannot restore a deleted copy through a delayed autosave. It contains no
+          images or settings.
         </p>
         <p>
-          Downloaded models are kept, because they contain nothing about you. Remove them one by one
-          under <em>On-device models</em>, or remove everything this site stored by clearing its
-          data in your browser&apos;s settings.
+          Downloaded files remain on disk. Remove the offline app and models separately under{" "}
+          <em>On-device models</em>, or remove everything this site stored by clearing its data in
+          your browser&apos;s settings.
         </p>
       </DocSection>
 

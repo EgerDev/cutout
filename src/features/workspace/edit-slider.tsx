@@ -5,12 +5,14 @@ export function EditSlider({
   min = 0,
   max = 100,
   unit,
+  step = 1,
   onChange,
 }: {
   readonly label: string;
   readonly value: number;
   readonly min?: number;
   readonly max?: number;
+  readonly step?: number;
   /** Shown after the value and read out with it, e.g. "px", "%", "°". */
   readonly unit?: string;
   readonly onChange: (value: number) => void;
@@ -28,6 +30,7 @@ export function EditSlider({
         type="range"
         min={min}
         max={max}
+        step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
       />

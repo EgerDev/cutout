@@ -223,6 +223,8 @@
 /* Menus grow from their trigger; the modal dialogs below stay centred. */
 .download-options {
   z-index: 60;
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
   min-width: 17rem;
   max-width: calc(100vw - 1.5rem);
   padding: 0.375rem;
@@ -2482,5 +2484,114 @@
   }
   .piece-bar {
     margin-top: 10px;
+  }
+}
+
+/* Visual presets share the background swatches' focus and selected states. */
+.look-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.625rem;
+  margin-block: 0.75rem;
+}
+.look-strip .swatch-face {
+  height: 3rem;
+  border-radius: var(--radius-sm);
+}
+.look-strip canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.hex-field {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.hex-field .edit-label {
+  margin: 0;
+  min-width: 0;
+}
+.hex-field input {
+  border-color: var(--color-border);
+}
+.hex-field button {
+  min-height: 2.5rem;
+}
+.hex-field .edit-note {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.background-placement {
+  margin-top: 0.875rem;
+}
+.crop-well {
+  display: grid;
+  place-items: center;
+  margin-block: 0.5rem;
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  overflow: hidden;
+}
+.crop-map {
+  position: relative;
+  max-width: 100%;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+  overflow: hidden;
+}
+.crop-map img {
+  display: block;
+  max-height: 9rem;
+  width: auto;
+}
+.crop-map span {
+  position: absolute;
+  border: 2px solid white;
+  box-shadow:
+    0 0 0 1px #0005,
+    0 0 0 24rem #0006;
+  pointer-events: none;
+}
+.alignment {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+.alignment-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 2.25rem);
+  padding: 3px;
+  background: var(--color-subtle);
+  border-radius: var(--radius-md);
+}
+.alignment-grid button {
+  display: grid;
+  place-items: center;
+  height: 2.25rem;
+  border-radius: var(--radius-sm);
+  color: var(--color-muted);
+}
+.alignment-grid button::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 1.5px solid;
+  border-radius: 50%;
+}
+.alignment-grid button[aria-pressed="true"],
+.background-placement button[aria-pressed="true"] {
+  color: var(--color-accent-fg);
+  background: var(--color-accent);
+}
+.alignment-grid button[aria-pressed="true"]::before {
+  background: currentColor;
+}
+@media (hover: hover) {
+  .alignment-grid button[aria-pressed="false"]:hover {
+    background: var(--color-pressed);
   }
 }

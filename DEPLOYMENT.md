@@ -263,7 +263,8 @@ The app sends its own security headers (CSP with per-build script hashes, COOP/C
 - The first photo-model download can be large and needs a network connection. Processing speed and memory depend on the visitor's phone. Server upgrades do not make on-device inference faster.
 - Local autosave is optional and is not a backup. Browser/private-mode storage can be limited or cleared.
 - Safari and other browsers may evict cached models when storage is not persisted. In _Models_, choose _Ask browser to keep them_ to request persistence. The browser may decline; losing the cache means downloading the models again.
-- With the needed models already loaded, an open tab keeps working offline. A new visit or reload needs the network for the app shell; there is no service worker.
+- On HTTPS or localhost, _Models → Save app offline_ installs the production service worker at `/cutout-sw.js`. Serve it from the site root with revalidation enabled. Leave the generated files and security headers intact. The worker verifies the app assets against the build manifest, uses the network first for navigation and ignores URLs with query parameters. Model downloads and workspace storage remain separate.
+- Save and verify the needed models before disconnecting. Reopen the site root in the same browser. Close all Cutout tabs to activate a verified update. If storage was evicted, reconnect and use _Repair offline app_ or download missing models again. To check restart, corruption recovery, updates and rollback against a running production build, run `APP_URL=http://127.0.0.1:8081/ CUTOUT_OFFLINE_MODEL=1 node --test scripts/browser-offline.mjs`. This includes a model download and real inference.
 
 Browser emulation does not replace testing the real iOS share sheet, Photos picker, keyboard, or low-memory behavior on a physical phone.
 

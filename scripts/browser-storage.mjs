@@ -258,7 +258,10 @@ async function holdForeignWorkspace(context) {
 async function confirmDeletion(page, button) {
   const accepted = page.waitForEvent("dialog").then(async (question) => {
     assert.equal(question.type(), "confirm");
-    assert.match(question.message(), /Delete the saved workspace from this device/);
+    assert.match(
+      question.message(),
+      /Delete the saved workspace and all saved styles from this device/,
+    );
     await question.accept();
   });
   await button.click();

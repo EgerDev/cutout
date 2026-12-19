@@ -1,38 +1,24 @@
 import { useEffect, useRef, useState } from "react";
+import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace, type WorkspaceState } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
-import { defaults, PRESETS, type Preset, type EditSettings } from "@/lib/editor/model";
+import { defaults, PRESETS, type Preset } from "@/lib/editor/model";
 import { downloadBlob } from "@/lib/files";
-import { formatLabel, type ExportFormat } from "@/lib/formats";
+import { formatLabel } from "@/lib/formats";
+import {
+  batchRows,
+  toggleVisible,
+  type BatchFilter,
+  type BatchSort,
+  type QualityResult,
+} from "./batch-view";
+import { defaultPattern, zipSettings, type ZipSize } from "@/lib/editor/zip-plan";
+import { useBatchQuality, outputKey, outputSizes } from "./use-batch-quality";
+import { ZipOptions } from "./zip-options";
+import "./batch-manager.css";
 import { EditorDialog } from "./editor-dialog";
 import { markSaved } from "./use-unsaved-guard";
-
-type QualityInput = {
-  result: Blob;
-  source: File;
-  settings: EditSettings;
-  format: ExportFormat;
-  width: number;
-  height: number;
-};
-type QualityEntry = {
-  input: QualityInput;
-  status: "pending" | "checking" | "done";
-  warnings?: number;
-  error?: string;
-};
-
-function sameQualityInput(a: QualityInput, b: QualityInput) {
-  return (
-    a.result === b.result &&
-    a.source === b.source &&
-    a.settings === b.settings &&
-    a.format === b.format &&
-    a.width === b.width &&
-    a.height === b.height
-  );
-}
 
 function exportSnapshots(
   state: WorkspaceState,
@@ -68,158 +54,61 @@ export function BatchManager({
   const [progress, setProgress] = useState<string | null>(null),
     [message, setMessage] = useState("");
   const [skipWarned, setSkipWarned] = useState(false);
-  const [warnings, setWarnings] = useState<Record<string, number>>({});
-  const [qualityErrors, setQualityErrors] = useState<Record<string, string>>({});
-  const [qualityRetry, setQualityRetry] = useState(0);
-  const [qualityBusy, setQualityBusy] = useState(false);
+  const [sizes, setSizes] = useState<readonly ZipSize[]>([]);
+  const [pattern, setPattern] = useState(defaultPattern);
+  const { checks, retry } = useBatchQuality(open, sizes);
   const [preset, setPreset] = useState<Preset>("product");
   const excluded = useWorkspace((s) => s.excludedIds);
   const abort = useRef<AbortController | null>(null);
-  const qualityWork = useRef({
-    entries: new Map<string, QualityEntry>(),
-    running: false,
-    retry: 0,
-    wake: null as (() => void) | null,
-  });
-  useEffect(() => {
-    const work = qualityWork.current;
-    return () => {
-      abort.current?.abort();
-      work.entries.clear();
-      work.wake = null;
-    };
-  }, []);
-  useEffect(() => {
-    const work = qualityWork.current;
-    if (!open) {
-      work.entries.clear();
-      setWarnings({});
-      setQualityErrors({});
-      setQualityBusy(false);
-      return;
-    }
-    let live = true;
-    let checking: AbortController | undefined;
-    let retryErrors = work.retry !== qualityRetry;
-    work.retry = qualityRetry;
-    const publish = () => {
-      if (!live) return;
-      const warnings: Record<string, number> = {};
-      const errors: Record<string, string> = {};
-      let busy = false;
-      for (const [id, entry] of work.entries) {
-        if (entry.status !== "done") busy = true;
-        if (entry.warnings) warnings[id] = entry.warnings;
-        if (entry.error) errors[id] = entry.error;
-      }
-      setWarnings(warnings);
-      setQualityErrors(errors);
-      setQualityBusy(busy);
-    };
-    const pump = () => {
-      if (!live || work.running) return;
-      const entry = [...work.entries.values()].find((entry) => entry.status === "pending");
-      if (!entry) return;
-      work.running = true;
-      entry.status = "checking";
-      const { result, source, settings, format, width, height } = entry.input;
-      const controller = new AbortController();
-      checking = controller;
-      void import("@/lib/editor/quality-live")
-        .then(({ inspectEditedQuality }) =>
-          inspectEditedQuality(
-            result,
-            source,
-            settings.exportFormat === format ? settings : { ...settings, exportFormat: format },
-            width,
-            height,
-            controller.signal,
-          ),
-        )
-        .then((issues) => {
-          entry.warnings = issues.length;
-        })
-        .catch((error: unknown) => {
-          if (!controller.signal.aborted)
-            entry.error = error instanceof Error ? error.message : "The quality check failed.";
-        })
-        .finally(() => {
-          entry.status = controller.signal.aborted ? "pending" : "done";
-          work.running = false;
-          publish();
-          // Closing/reopening or retrying joins the one in-flight inspection. An
-          // obsolete entry may finish, but only the current map can publish it.
-          work.wake?.();
-        });
-    };
-    const sync = () => {
-      const state = useWorkspace.getState();
-      const next = new Map<string, QualityEntry>();
-      const format = activeSettings(state).exportFormat;
-      for (const item of state.items) {
-        if (!item.resultBlob || item.status !== "done") continue;
-        const input = {
-          result: item.resultBlob,
-          source: item.source,
-          settings: state.settings[item.id] ?? defaults,
-          format,
-          width: item.width,
-          height: item.height,
-        };
-        const previous = work.entries.get(item.id);
-        next.set(
-          item.id,
-          previous && sameQualityInput(previous.input, input) && !(retryErrors && previous.error)
-            ? previous
-            : { input, status: "pending" },
-        );
-      }
-      for (const [id, entry] of work.entries) {
-        if (entry.status === "checking" && next.get(id) !== entry) checking?.abort();
-      }
-      retryErrors = false;
-      work.entries = next;
-      publish();
-      pump();
-    };
-    work.wake = () => {
-      publish();
-      pump();
-    };
-    const unsubscribe = useWorkspace.subscribe((state, previous) => {
-      if (
-        state.items !== previous.items ||
-        state.settings !== previous.settings ||
-        activeSettings(state).exportFormat !== activeSettings(previous).exportFormat
-      )
-        sync();
+  useEffect(() => () => abort.current?.abort(), []);
+  const readyItems = open ? items.filter((item) => item.status === "done" && item.resultBlob) : [];
+  const settings = useWorkspace((s) => (open ? s.settings : null));
+  const quality = new Map<string, QualityResult>();
+  const outputs = readyItems.flatMap((item) => {
+    const variants = outputSizes(sizes).map((size) => {
+      const check = checks.get(outputKey(item.id, size));
+      return {
+        id: item.id,
+        name: item.name,
+        size,
+        check,
+        source: item.source,
+        result: item.resultBlob!,
+        settings: zipSettings(settings?.[item.id] ?? defaults, item, size),
+      };
     });
-    sync();
-    return () => {
-      live = false;
-      checking?.abort();
-      work.wake = null;
-      unsubscribe();
-    };
-  }, [open, qualityRetry]);
-  const download = async (onlySelected: boolean) => {
-    if (abort.current) return;
-    if (skipWarned && qualityBusy) {
-      setMessage("Quality checks are still running. Wait before exporting a filtered ZIP.");
-      return;
+    // A row stays pending until every requested size finishes. A warning only
+    // removes the affected output from a quality-filtered ZIP.
+    let summary: QualityResult | undefined = 0;
+    for (const { check } of variants) {
+      if (!check) {
+        summary = undefined;
+        break;
+      }
+      if (check.outcome === "unavailable") summary = "unavailable";
+      else if (summary !== "unavailable") summary += check.outcome;
     }
+    if (summary !== undefined) quality.set(item.id, summary);
+    return excluded.includes(item.id) ? [] : variants;
+  });
+  const qualityBusy = readyItems.some((item) => !quality.has(item.id));
+  const waiting = (skipWarned || sizes.length > 0) && qualityBusy;
+  const zipItems = outputs.filter(({ check }) => !skipWarned || check?.outcome === 0);
+  const selectedZip = zipItems.filter((item) => selected.includes(item.id));
+  const zipBusy = Boolean(progress) || waiting;
+  const download = async (onlySelected: boolean) => {
+    if (abort.current || waiting) return;
     const controller = new AbortController();
     abort.current = controller;
     setMessage("");
     setProgress("Preparing ZIP…");
-    const state = useWorkspace.getState();
-    const candidates = exportSnapshots(state, selected, onlySelected).filter(
-      (item) => !state.excludedIds.includes(item.id),
-    );
+    const snapshots = onlySelected ? selectedZip : zipItems;
     const omitted = new Set(
-      candidates.filter((item) => skipWarned && (warnings[item.id] || qualityErrors[item.id])),
+      outputs.filter(
+        (item) =>
+          (!onlySelected || selected.includes(item.id)) && skipWarned && item.check?.outcome !== 0,
+      ),
     );
-    const snapshots = candidates.filter((item) => !omitted.has(item));
     try {
       const { createArchive } = await import("@/lib/editor/archive");
       const blob = await createArchive(
@@ -228,18 +117,20 @@ export function BatchManager({
         controller.signal,
         (done, total) => setProgress(`Exporting ${done} of ${total}…`),
         skipWarned ? (index) => omitted.add(snapshots[index]!) : undefined,
+        pattern,
       );
       controller.signal.throwIfAborted();
       const included = snapshots.filter((item) => !omitted.has(item));
       if (included.length && !downloadBlob(blob, "cutout-images.zip"))
         throw new Error("Download could not start. Please try again.");
-      for (const item of included) markSaved(item.result, item.settings);
+      // A resized copy does not save the original framing.
+      for (const item of included) if (!item.size) markSaved(item.result, item.settings);
       const summary = included.length
-        ? `Downloaded ${included.length} images as ${formatLabel(format)}.`
+        ? `Downloaded ${included.length} image${included.length === 1 ? "" : "s"} as ${formatLabel(format)}.`
         : "No images qualified for the ZIP.";
       setMessage(
         omitted.size
-          ? `${summary} Skipped: ${Array.from(omitted, (item) => item.name).join(", ")}.`
+          ? `${summary} Skipped: ${Array.from(omitted, (item) => (item.size ? `${item.name} (${item.size})` : item.name)).join(", ")}.`
           : summary,
       );
     } catch (error) {
@@ -302,14 +193,8 @@ export function BatchManager({
       setProgress(null);
     }
   };
-  const readyItems = items.filter((item) => item.status === "done" && item.resultBlob);
   const ready = readyItems.length,
     selectedReady = readyItems.some((item) => selected.includes(item.id));
-  const zipItems = readyItems.filter(
-    (item) =>
-      !excluded.includes(item.id) && !(skipWarned && (warnings[item.id] || qualityErrors[item.id])),
-  );
-  const zipBusy = Boolean(progress) || (skipWarned && qualityBusy);
   return (
     <EditorDialog
       open={open}
@@ -318,108 +203,20 @@ export function BatchManager({
         onOpenChange(value);
       }}
       title="Batch images"
-      description="Select images, apply this image’s settings, or download a ZIP."
+      description="Edits apply to all selected images, including hidden ones."
     >
-      <div className="editor-actions">
-        <Button variant="secondary" onClick={() => useWorkspace.getState().selectAll()}>
-          {selected.length === items.length ? "Deselect all" : "Select all"}
-        </Button>
-        <span className="text-sm text-muted">
-          {selected.length} selected · {ready} ready
-        </span>
-      </div>
-      {Object.keys(qualityErrors).length ? (
+      <BatchList quality={quality} checking={qualityBusy} />
+      {Array.from(quality.values()).includes("unavailable") ? (
         <div className="editor-actions">
           <p role="alert" className="text-xs text-muted">
-            Some images could not be checked for quality. Retry before using quality-based ZIP
-            filtering.
+            Some quality checks failed. ZIPs that skip warnings also skip unchecked outputs.
           </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setQualityRetry((value) => value + 1)}
-          >
+          <Button variant="secondary" size="sm" onClick={retry}>
             Retry batch quality checks
           </Button>
         </div>
       ) : null}
-      <ul className="batch-list">
-        {items.map((item) => (
-          <li key={item.id}>
-            <label className="batch-select">
-              <input
-                type="checkbox"
-                aria-label={`Select ${item.name}`}
-                checked={selected.includes(item.id)}
-                onChange={() => useWorkspace.getState().toggleSelected(item.id)}
-              />
-            </label>
-            <button
-              className="batch-name"
-              onClick={() => useWorkspace.getState().selectItem(item.id)}
-              aria-current={activeId === item.id ? "true" : undefined}
-            >
-              <span>{item.name}</span>
-              <small>
-                {item.status === "done"
-                  ? qualityBusy
-                    ? "Checking quality…"
-                    : qualityErrors[item.id]
-                      ? "Quality check unavailable"
-                      : warnings[item.id]
-                        ? `${warnings[item.id]} warning${warnings[item.id] === 1 ? "" : "s"}`
-                        : "Ready"
-                  : item.status === "error"
-                    ? item.cancelled
-                      ? "Stopped"
-                      : (item.error ?? "Failed")
-                    : item.status === "working"
-                      ? "Processing"
-                      : "Queued"}
-              </small>
-            </button>
-            {/* One group, so the actions wrap under the name together on a narrow screen. */}
-            <span className="batch-actions">
-              {item.status === "error" ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={item.retryable === false}
-                  onClick={() => useWorkspace.getState().retryItem(item.id)}
-                  aria-label={`Retry ${item.name}`}
-                >
-                  Retry
-                </Button>
-              ) : null}
-              {/* A toggle keeps its label; pressed means the image is left out of the ZIP. */}
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-pressed={excluded.includes(item.id)}
-                aria-label={`Skip ZIP for ${item.name}`}
-                onClick={() => useWorkspace.getState().toggleExcluded(item.id)}
-              >
-                Skip ZIP
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `Remove “${item.name}” from this workspace? This also clears undo history and cannot be undone.`,
-                    )
-                  )
-                    useWorkspace.getState().removeItem(item.id);
-                }}
-                aria-label={`Remove ${item.name}`}
-              >
-                Remove
-              </Button>
-            </span>
-          </li>
-        ))}
-      </ul>
+      <h3 className="batch-heading">Edit selection</h3>
       <div className="editor-actions">
         <Button
           variant="secondary"
@@ -445,10 +242,10 @@ export function BatchManager({
         </Button>
       </div>
       <p className="text-xs text-muted">
-        Copies background, edges, framing, shadow and export settings. Brush strokes and keep/remove
-        marks stay with their image. Removing an image clears undo history.
+        Copy the active image’s background, edges, framing, shadow and export settings. Brush
+        strokes and keep/remove marks stay with each image.
       </p>
-      <div className="editor-actions">
+      <div className="editor-actions batch-preset">
         <label className="edit-label" style={{ flex: "1 1 12rem", margin: 0 }}>
           Preset for selected
           <select
@@ -476,9 +273,27 @@ export function BatchManager({
           Apply preset
         </Button>
       </div>
+      <h3 className="batch-heading">ZIP export</h3>
+      <p className="text-xs text-muted">
+        Both ZIPs include hidden images. Download all uses every finished cutout. Selected ZIP uses
+        only your selection. Both keep batch order and respect Skip ZIP.
+      </p>
+      <ZipOptions
+        sizes={sizes}
+        onSizesChange={setSizes}
+        pattern={pattern}
+        onPatternChange={setPattern}
+        format={format}
+        all={zipItems}
+        selected={selectedZip}
+        clipped={outputs.filter(({ check }) => check?.clipped)}
+        disabled={Boolean(progress)}
+        checking={skipWarned && qualityBusy}
+      />
       <label className="edit-check">
         <input
           type="checkbox"
+          disabled={Boolean(progress)}
           checked={skipWarned}
           onChange={(e) => setSkipWarned(e.target.checked)}
         />
@@ -494,15 +309,19 @@ export function BatchManager({
         </Button>
         <Button
           variant="secondary"
-          disabled={!zipItems.some((i) => selected.includes(i.id)) || zipBusy}
+          disabled={!selectedZip.length || zipBusy}
           onClick={() => void download(true)}
         >
           Selected ZIP
         </Button>
       </div>
       <p className="text-xs text-muted">
-        Ready images only · {formatLabel(format)} · 200 MB maximum archive. Change format in Adjust.
+        {waiting
+          ? "Waiting for quality checks…"
+          : `Whole batch (${zipItems.length}) · Selected (${selectedZip.length})`}{" "}
+        · {formatLabel(format)} · 200 MB maximum. Change format in Adjust.
       </p>
+      <h3 className="batch-heading">Sheets</h3>
       <div className="editor-actions">
         <Button
           variant="secondary"
@@ -538,9 +357,184 @@ export function BatchManager({
           </Button>
         </div>
       ) : null}
-      <p role="status" className="mt-3 text-sm">
+      <p role="status" className="mt-3 text-sm wrap-anywhere">
         {message}
       </p>
     </EditorDialog>
+  );
+}
+
+// The dialog unmounts this view on close. Filters and sorting never change batch order or exports.
+function BatchList({
+  quality,
+  checking,
+}: {
+  readonly quality: ReadonlyMap<string, QualityResult>;
+  readonly checking: boolean;
+}) {
+  const items = useWorkspace((s) => s.items);
+  const selected = useWorkspace((s) => s.selectedIds);
+  const excluded = useWorkspace((s) => s.excludedIds);
+  const activeId = useWorkspace((s) => s.activeId);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<BatchFilter>("all");
+  const [sort, setSort] = useState<BatchSort>("batch");
+  const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.scrollTo(0, 0);
+  }, [query, filter, sort]);
+  const rows = batchRows(items, quality, query, filter, sort);
+  const filtered = Boolean(query.trim()) || filter !== "all";
+  const selection = new Set(selected);
+  const selectedCount = rows.filter(({ item }) => selection.has(item.id)).length;
+  const hidden = selected.length - selectedCount;
+  const allVisible = rows.length > 0 && selectedCount === rows.length;
+  return (
+    <>
+      <div className="batch-tools">
+        <label className="edit-label">
+          Filename
+          <span>
+            <Search size={16} aria-hidden="true" />
+            <input
+              ref={search}
+              type="search"
+              placeholder="Search filenames"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </span>
+        </label>
+        <label className="edit-label">
+          Status
+          <select value={filter} onChange={(event) => setFilter(event.target.value as BatchFilter)}>
+            <option value="all">All statuses</option>
+            <option value="ready">Ready only</option>
+            <option value="attention">Needs attention</option>
+            <option value="warnings">Warnings</option>
+            <option value="checking">Checking quality</option>
+            <option value="processing">In progress</option>
+            <option value="failed">Failed / stopped</option>
+          </select>
+        </label>
+        <label className="edit-label">
+          Sort by
+          <select value={sort} onChange={(event) => setSort(event.target.value as BatchSort)}>
+            <option value="batch">Batch order</option>
+            <option value="asc">Name A–Z</option>
+            <option value="desc">Name Z–A</option>
+            <option value="attention">Attention first</option>
+          </select>
+        </label>
+      </div>
+      <div className="batch-selection">
+        <span className="text-sm text-muted tabular-nums" role="status">
+          {rows.length} of {items.length} shown · {selected.length} selected
+          {hidden ? ` (${hidden} hidden)` : ""}
+        </span>
+        <div className="flex flex-wrap gap-2">
+          {filtered && (
+            <Button
+              onClick={() => {
+                setQuery("");
+                setFilter("all");
+                search.current?.focus();
+              }}
+            >
+              Clear filters
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            disabled={!rows.length}
+            onClick={() => {
+              if (!filtered) return useWorkspace.getState().selectAll();
+              const visible = rows.map(({ item }) => item.id);
+              useWorkspace.setState((state) => ({
+                selectedIds: toggleVisible(state.selectedIds, visible),
+              }));
+            }}
+          >
+            {filtered
+              ? allVisible
+                ? "Deselect visible"
+                : "Select visible"
+              : allVisible
+                ? "Deselect all"
+                : "Select all"}
+          </Button>
+        </div>
+      </div>
+      {!rows.length ? (
+        <p className="batch-empty text-sm text-muted">
+          {checking && (filter === "ready" || filter === "attention" || filter === "warnings")
+            ? "No matches yet. Quality checks are still running."
+            : "No images match these filters."}
+        </p>
+      ) : (
+        <ul ref={list} className="batch-list" aria-label="Batch results">
+          {rows.map(({ item, label, retry, attention }) => (
+            <li key={item.id}>
+              <label className="batch-select">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${item.name}`}
+                  checked={selection.has(item.id)}
+                  onChange={() => useWorkspace.getState().toggleSelected(item.id)}
+                />
+              </label>
+              <button
+                className="batch-name"
+                onClick={() => useWorkspace.getState().selectItem(item.id)}
+                aria-current={activeId === item.id ? "true" : undefined}
+              >
+                <span title={item.name}>{item.name}</span>
+                <small data-attention={attention || undefined}>{label}</small>
+              </button>
+              {/* One group, so the actions wrap under the name together on a narrow screen. */}
+              <span className="batch-actions">
+                {retry ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={item.retryable === false}
+                    onClick={() => useWorkspace.getState().retryItem(item.id)}
+                    aria-label={`Retry ${item.name}`}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
+                {/* A toggle keeps its label; pressed means the image is left out of the ZIP. */}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={excluded.includes(item.id)}
+                  aria-label={`Skip ZIP for ${item.name}`}
+                  onClick={() => useWorkspace.getState().toggleExcluded(item.id)}
+                >
+                  Skip ZIP
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Remove “${item.name}” from this workspace? This also clears undo history and cannot be undone.`,
+                      )
+                    )
+                      useWorkspace.getState().removeItem(item.id);
+                  }}
+                  aria-label={`Remove ${item.name}`}
+                >
+                  Remove
+                </Button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }

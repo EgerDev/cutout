@@ -72,7 +72,18 @@ function Guide() {
               your image (<Keys k="[" /> and <Keys k="]" />
               ), and a soft edge blends into hair and fur. With a stylus, a lighter touch starts a
               thinner stroke. Zoom up to 800% where you point and hold <Keys k="Space" /> to move
-              around.
+              around. Lower <strong>Flow</strong> to build up edits over several strokes.
+              <strong> Mask</strong> shows removed areas in red.
+            </dd>
+          </div>
+          <div>
+            <dt>Straight edges</dt>
+            <dd>
+              Shift-click to connect the last point to the next one. On a touch screen, switch on
+              <strong> Line</strong> and tap each endpoint. To draw with the keyboard, turn on Line,
+              focus the canvas and use the arrow keys to aim. Hold Shift to move ten pixels at a
+              time.
+              <Keys k="Enter" /> places each point.
             </dd>
           </div>
           <div>
@@ -96,15 +107,50 @@ function Guide() {
         <p>
           In <strong>Adjust</strong>, the background can stay transparent or become white, black,
           any colour, a two-colour gradient, a blurred copy of the photo (optionally depth-aware, so
-          nearby surfaces stay sharper) or an image of your own.
+          nearby surfaces stay sharper) or an image of your own. Pick a solid colour to enter an
+          exact hex value. For a gradient, choose a preset and swap the colours to reverse it.
+        </p>
+        <p>
+          With an image background, drag the frame on its thumbnail to choose the visible area. Zoom
+          in for more room to move. <strong>Mirror image</strong> flips only the backdrop.
+          <strong> Reset crop</strong> restores its original centred placement.
+        </p>
+        <p>
+          <strong>Subject light &amp; colour</strong> changes only the cutout. Start with Bright,
+          Warm or Mono, then adjust exposure, contrast, saturation and warmth. Clear
+          <strong> Apply subject adjustments</strong> to compare with those changes turned off. The
+          switch affects downloads too. Choose Neutral to reset just these sliders.
         </p>
         <p>
           <strong>Framing &amp; presets</strong> fits the subject to a canvas with adjustable
           padding and position: square, 4:5, 16:9, story, passport photo, product (1600 px), profile
           (512 px), transparent asset (1024 px), Amazon, Etsy and eBay, or trimmed to the subject.
-          It also scales, rotates and flips, and <Keys k="G" /> shows centre and thirds guides.{" "}
-          <strong>Shadow</strong> adds a contact or cast shadow, and <strong>Colours</strong>{" "}
-          recolours or keys out any colour of the cutout.
+          Use the nine alignment points on a fitted preset to position the subject, or turn it in
+          90° steps. Sliders give finer control, and <Keys k="G" /> shows centre and thirds guides.{" "}
+          For product, Amazon, Etsy and eBay presets, <strong>Show margin</strong> marks a suggested
+          safe area. Quality checks flag subjects that cross it. <strong>Fit to margin</strong>
+          recentres the subject and resets scale and rotation. These guides are suggestions from
+          Cutout.
+        </p>
+        <p>
+          <strong>Sticker outline</strong> adds a coloured border inside the output frame.
+          <strong> Watermark</strong> adds a local PNG, JPEG or WebP logo. Choose a position, size,
+          inset and opacity. To copy just the logo, select other images in Batch and return to
+          Watermark. <strong>Shadow</strong> adds a contact or cast shadow, and{" "}
+          <strong>Colours</strong> recolours or keys out any colour of the cutout.
+        </p>
+      </DocSection>
+
+      <DocSection title="Reuse a look or compare edits">
+        <p>
+          In <strong>Adjust → Saved styles</strong>, name a combination of subject colour,
+          background and framing. Apply it to one image or the whole batch. Styles leave brush work
+          and logos alone. Switch away from an image background before saving a style.
+        </p>
+        <p>
+          Choose <strong>Variants → Keep variant</strong> and try a different edit. Compare the two
+          side by side, restore the earlier version or discard it. Undo reverses a restore. The
+          comparison is temporary and ends when you replace the cutout or close the workspace.
         </p>
       </DocSection>
 
@@ -130,6 +176,12 @@ function Guide() {
             checks the exact file before you save it.
           </li>
           <li>
+            For an editable mask, choose <strong>Download format → Mask</strong>. This grayscale PNG
+            keeps the original coordinates and soft edges after brush edits. White keeps pixels,
+            black removes them and grey keeps partial transparency. Framing and decorations stay
+            out.
+          </li>
+          <li>
             <strong>Copy</strong> puts the cutout on the clipboard; on phones,{" "}
             <strong>Share</strong> sends it to another app. On a computer you can also drag the
             cutout straight off the canvas.
@@ -146,12 +198,23 @@ function Guide() {
       <DocSection title="Work on several images">
         <p>
           With more than one image open, thumbnails show each one’s progress and you can switch
-          between them while the rest are processed. <strong>Batch</strong> applies one image’s
-          settings or a preset to a selection, matches framing, retries failures and downloads a ZIP
-          (up to 200 MB), a labelled contact sheet or a sprite sheet with a JSON atlas. It can leave
-          out images whose quality check found problems. <strong>Stop</strong>, beside the count
-          above the image, stops the rest of a batch and keeps the finished cutouts;{" "}
-          <strong>Resume</strong> carries on.
+          between them while the rest are processed. In <strong>Batch</strong>, search filenames,
+          filter by status or put images needing attention first. <strong>Select visible</strong>
+          keeps any selections outside the filter. Selected ZIP includes those hidden selections.
+          Sorting the list keeps the original export order.
+        </p>
+        <p>
+          In <strong>Output sizes</strong>, combine square, portrait and story for a ZIP or clear
+          all three to keep each current frame. Check the clipping warnings for each size. Use{" "}
+          <code>{"{name}"}</code> and <code>{"{n}"}</code> in the filename pattern. Expand the
+          preview to see the final names, including size labels and duplicate numbers.
+        </p>
+        <p>
+          <strong>Batch</strong> applies one image’s settings or a preset to a selection, matches
+          framing, retries failures and downloads a ZIP (up to 200 MB), a labelled contact sheet or
+          a sprite sheet with a JSON atlas. It can leave out images whose quality check found
+          problems. <strong>Stop</strong>, beside the count above the image, stops the rest of a
+          batch and keeps the finished cutouts; <strong>Resume</strong> carries on.
         </p>
       </DocSection>
 
@@ -165,6 +228,13 @@ function Guide() {
       </DocSection>
 
       <DocSection title="Save for later">
+        <p>
+          Choose <strong>Save workspace → Save project</strong> to move your edits to another
+          device. Select <strong>Open project</strong> in an empty workspace. A .cutout file
+          includes original images and metadata, results, backgrounds, logos and current edits. It
+          can hold 15 raster images, 250 MB total, 8 MB of settings and 100,000 brush and selection
+          points. Unfinished removals reopen paused. Undo history and temporary variants stay out.
+        </p>
         <p>
           <strong>Save workspace</strong> keeps one workspace in this browser on this device: your
           original files (with any location or camera details they contain), results and settings,
@@ -195,9 +265,10 @@ function Guide() {
           instead of downloading anything.
         </p>
         <p>
-          Once the models are downloaded, an open tab keeps working offline. A new visit or a reload
-          needs the network. <strong>On-device models</strong>, on the start screen and in Info,
-          downloads models ahead of time or clears them to free space.
+          On HTTPS or localhost, choose <strong>On-device models → Save app offline</strong> while
+          connected. Download the models you need separately and check for verified files before
+          going offline. Reopen the same site in this browser without launch parameters. If the
+          browser clears files, reconnect to repair the app or download missing models again.
         </p>
       </DocSection>
 
