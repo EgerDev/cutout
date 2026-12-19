@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
-import { watermarkPositions } from "@/lib/editor/decoration-settings";
+import { decorationDefaults, watermarkPositions } from "@/lib/editor/decoration-settings";
 import { EditSlider } from "./edit-slider";
 
 export function DecorationControls() {
@@ -37,6 +37,7 @@ export function DecorationControls() {
               min={1}
               max={80}
               value={s.stickerWidth}
+              defaultValue={decorationDefaults.stickerWidth}
               onChange={(stickerWidth) => change({ stickerWidth }, "stickerWidth")}
             />
             <EditSlider
@@ -44,6 +45,7 @@ export function DecorationControls() {
               unit="px"
               max={160}
               value={s.stickerPadding}
+              defaultValue={decorationDefaults.stickerPadding}
               onChange={(stickerPadding) => change({ stickerPadding }, "stickerPadding")}
             />
             <p className="edit-note">
@@ -161,6 +163,7 @@ function LogoControls() {
             min={5}
             max={50}
             value={s.watermarkSize}
+            defaultValue={decorationDefaults.watermarkSize}
             onChange={(watermarkSize) => change({ watermarkSize }, "watermarkSize")}
           />
           {s.watermarkPosition !== "centre" && (
@@ -169,6 +172,7 @@ function LogoControls() {
               unit="%"
               max={25}
               value={s.watermarkInset}
+              defaultValue={decorationDefaults.watermarkInset}
               onChange={(watermarkInset) => change({ watermarkInset }, "watermarkInset")}
             />
           )}
@@ -177,6 +181,7 @@ function LogoControls() {
             unit="%"
             min={5}
             value={s.watermarkOpacity}
+            defaultValue={decorationDefaults.watermarkOpacity}
             onChange={(watermarkOpacity) => change({ watermarkOpacity }, "watermarkOpacity")}
           />
           <p className="edit-note">Size and inset follow the shorter side of each output.</p>

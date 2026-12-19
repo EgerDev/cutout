@@ -54,16 +54,92 @@
   font-weight: 500;
 }
 
+.brush-backdrop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.brush-backdrop-label {
+  color: var(--color-muted);
+}
+
+.brush-backdrop-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.editor-dialog .brush-backdrop-pill {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  cursor: pointer;
+}
+
+.editor-dialog .brush-backdrop-pill[data-backdrop="checker"] {
+  background: repeating-conic-gradient(var(--color-checker-a) 0% 25%, var(--color-checker-b) 0% 50%)
+    50% / 10px 10px;
+}
+
+.editor-dialog .brush-backdrop-pill[data-backdrop="dark"] {
+  background: #141519;
+}
+
+.editor-dialog .brush-backdrop-pill[data-backdrop="light"] {
+  background: #ffffff;
+}
+
+.editor-dialog .brush-backdrop-pill[aria-pressed="true"] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.editor-dialog .brush-backdrop-pill:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--color-bg),
+    0 0 0 4px var(--color-fg);
+}
+
+.brush-surface[data-backdrop="dark"] {
+  background: #141519;
+  background-image: none;
+}
+
+.brush-surface[data-backdrop="light"] {
+  background: #ffffff;
+  background-image: none;
+}
+
+.brush-cursor-ring[data-smart] {
+  border-style: dashed;
+}
+
 @media (pointer: coarse) {
   .editor-dialog .brush-precision .brush-chip {
     min-height: 44px;
+  }
+
+  .editor-dialog .brush-backdrop-pill {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
   }
 }
 
 @media (max-width: 720px) {
   .brush-precision {
     flex-basis: 100%;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }
 
@@ -80,7 +156,7 @@
   }
 
   .brush-precision .brush-chip {
-    flex: auto;
+    flex: 1 1 0;
     min-width: 48px;
     padding-inline: 8px;
     font-size: 12px;

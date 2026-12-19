@@ -5,10 +5,13 @@ import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
 import {
+  findSpeckIndices,
+  invertPieces,
   keepLargest,
   labelPieces,
   pieceAt,
   removedPieces,
+  removeSpecks,
   setPieces,
   type Pieces,
 } from "@/lib/editor/hints";
@@ -164,13 +167,18 @@ export function SubjectEditor({
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.repeat) return;
-      if (!event.metaKey && !event.ctrlKey) return;
       if (isTypingTarget(event.target)) return;
+      if (document.querySelector('.editor-guide[data-state="open"]')) return;
       const key = event.key.toLowerCase();
-      if (key !== "z" && key !== "y") return;
-      event.preventDefault();
-      if (key === "y" || event.shiftKey) redo();
-      else undo();
+      if (event.metaKey || event.ctrlKey) {
+        if (key !== "z" && key !== "y") return;
+        event.preventDefault();
+        if (key === "y" || event.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (key === "p") chooseTool("pick");
+      else if (key === "f") chooseTool("fix");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -251,8 +259,10 @@ export function SubjectEditor({
     paint();
   }
   function chooseTool(next: Tool) {
-    setHover(0);
+    hover.current = 0;
+    if (canvas.current) canvas.current.style.cursor = next === "fix" ? "crosshair" : "default";
     setTool(next);
+    paint();
   }
   /** Drop the pick or box in progress without recording it (a second finger means pinch). */
   function cancelGesture() {
@@ -402,6 +412,12 @@ export function SubjectEditor({
   function onlyLargest() {
     if (plate) changeHints(keepLargest(plate.pieces));
   }
+  function cleanSpecks() {
+    if (plate && now) changeHints(removeSpecks(plate.pieces, now.hints));
+  }
+  function swapKept() {
+    if (plate && now) changeHints(invertPieces(plate.pieces, now.hints));
+  }
 
   function apply() {
     const state = useWorkspace.getState();
@@ -415,6 +431,10 @@ export function SubjectEditor({
 
   const count = plate?.pieces.components.length ?? 0;
   const removedCount = view?.removed.filter(Boolean).length ?? 0;
+  const speckCount = useMemo(
+    () => (plate && view ? findSpeckIndices(plate.pieces, view.removed).length : 0),
+    [plate, view],
+  );
   const status = busy
     ? busy
     : !ready
@@ -451,6 +471,7 @@ export function SubjectEditor({
               icon={MousePointerClick}
               label="Pick pieces"
               hint="Click a piece to remove it"
+              keycap="P"
               pressed={tool === "pick"}
               onClick={() => chooseTool("pick")}
             />
@@ -458,6 +479,7 @@ export function SubjectEditor({
               icon={SquareDashed}
               label="Fix area"
               hint="Box a part the cutout got wrong"
+              keycap="F"
               pressed={tool === "fix"}
               onClick={() => chooseTool("fix")}
             />
@@ -499,9 +521,37 @@ export function SubjectEditor({
                   : "Drag a box around a part the cutout got wrong. That area is cut again at full detail.")}
             </p>
           </div>
-          <Button variant="secondary" disabled={locked || count < 2} onClick={onlyLargest}>
-            Keep largest only
-          </Button>
+          <div className="editor-actions">
+            <Button variant="secondary" disabled={locked || count < 2} onClick={onlyLargest}>
+              Keep largest only
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={locked || speckCount === 0}
+              title="Remove tiny detached specks while keeping larger subjects"
+              onClick={cleanSpecks}
+            >
+              {speckCount > 0 ? `Clean specks (${speckCount})` : "Clean specks"}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={locked || removedCount === 0 || kept === 0}
+              title="Swap kept and removed pieces"
+              onClick={swapKept}
+            >
+              Swap kept
+            </Button>
+            {removedCount > 0 ? (
+              <Button
+                variant="secondary"
+                disabled={locked}
+                title="Bring back every removed piece"
+                onClick={() => changeHints([])}
+              >
+                Keep all
+              </Button>
+            ) : null}
+          </div>
         </div>
         <div className="editor-section editor-history-section">
           <div className="editor-section-label" aria-hidden="true">
@@ -665,7 +715,7 @@ const SUBJECT_GUIDE = [
   ],
   [
     "Pick pieces",
-    "Click a piece to remove it. It turns hatched so you can still see it; click it again to bring it back. Drag across specks to clean up several at once. Keep largest only keeps just the biggest piece.",
+    "Click a piece to remove it. It turns hatched so you can still see it; click it again to bring it back. Drag across specks to clean up several at once. Clean specks removes tiny stray dots without touching larger subjects, Keep largest only keeps the biggest piece, and Swap kept flips kept and removed pieces. Press P for Pick, F for Fix area.",
   ],
   [
     "Fix area",

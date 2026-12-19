@@ -3,8 +3,15 @@ import { paintWatermark } from "./watermark.ts";
 import { backgroundBitmap, canvas2d, editedMatte, matteBitmap, sourceBitmap } from "./canvas.ts";
 import { inspectFill, type InspectMode } from "./inspect.ts";
 import { applyColorMatch, meanOpaque, suggestMatch } from "./match-color.ts";
-import { placement, trimCanvas, type EditSettings, type Rect } from "./model.ts";
+import {
+  offsetOriginalPlacement,
+  placement,
+  trimCanvas,
+  type EditSettings,
+  type Rect,
+} from "./model.ts";
 import { backgroundCrop } from "./background-crop.ts";
+import { retainPreview } from "./resources.ts";
 import { applyTone, hasTone } from "./subject-tone.ts";
 import { paintShadow } from "./shadow.ts";
 import { gradientCss, previewBackground } from "../formats.ts";
@@ -50,10 +57,11 @@ export async function renderCanvas(
   const mode = options.mode ?? "composite";
   options.signal?.throwIfAborted();
   const matte = await editedMatte(result, source, s, {
-    tight: s.preset !== "original" || s.shadow,
+    tight: s.preset !== "original" || s.shadow || s.positionX !== 50 || s.positionY !== 50,
     maxSide: options.matteMaxSide,
     signal: options.signal,
   });
+  const releaseMatte = options.matteMaxSide ? retainPreview(matte.bitmap) : () => {};
   let canvas: HTMLCanvasElement | undefined;
   let bitmap: ImageBitmap | undefined;
   let ownsBitmap = true;
@@ -76,7 +84,18 @@ export async function renderCanvas(
       s.preset === "original"
         ? { x: 0, y: 0, width: matte.width, height: matte.height }
         : matte.bounds;
-    const placed = placement(scaleBox(bounds, scale), w, h, s);
+    const rawPlaced = placement(scaleBox(bounds, scale), w, h, s);
+    const placed =
+      s.preset === "original" && !matte.empty && (s.positionX !== 50 || s.positionY !== 50)
+        ? offsetOriginalPlacement(
+            rawPlaced,
+            { width: matte.width, height: matte.height },
+            matte.bounds,
+            w,
+            h,
+            s,
+          )
+        : rawPlaced;
     const padding = s.preset === "original" || s.preset === "trim" ? 0 : s.padding;
     const frame = s.sticker ? stickerFrame(placed, w, h, s, ratio, padding) : null;
     const dest = frame?.box ?? placed;
@@ -147,6 +166,7 @@ export async function renderCanvas(
     throw error;
   } finally {
     if (ownsBitmap) bitmap?.close();
+    releaseMatte();
     if (!options.matteMaxSide) matte.bitmap?.close();
     if (matched) {
       matched.width = 0;
@@ -212,12 +232,25 @@ function subjectFoot(
   s: EditSettings,
 ) {
   if (s.preset !== "original") return dest;
-  return {
-    x: dest.x + (matte.bounds.x / matte.width) * dest.width,
-    y: dest.y + (matte.bounds.y / matte.height) * dest.height,
-    width: (matte.bounds.width / matte.width) * dest.width,
-    height: (matte.bounds.height / matte.height) * dest.height,
-  };
+  const offsetX = s.flipX ? matte.width - matte.bounds.x - matte.bounds.width : matte.bounds.x;
+  const width = (matte.bounds.width / matte.width) * dest.width;
+  const height = (matte.bounds.height / matte.height) * dest.height;
+  if (!s.rotate) {
+    return {
+      x: dest.x + (offsetX / matte.width) * dest.width,
+      y: dest.y + (matte.bounds.y / matte.height) * dest.height,
+      width,
+      height,
+    };
+  }
+  const relX = ((offsetX + matte.bounds.width / 2) / matte.width - 0.5) * dest.width;
+  const relY = ((matte.bounds.y + matte.bounds.height / 2) / matte.height - 0.5) * dest.height;
+  const rad = (s.rotate * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cx = dest.x + dest.width / 2 + (relX * cos - relY * sin);
+  const cy = dest.y + dest.height / 2 + (relX * sin + relY * cos);
+  return { x: cx - width / 2, y: cy - height / 2, width, height };
 }
 
 function drawSubject(

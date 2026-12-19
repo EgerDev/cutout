@@ -103,6 +103,44 @@ export function keepLargest(pieces: Pieces): readonly Hint[] {
   return point ? [pickHint(pieces, "keep", [{ label: largest + 1, point }])] : [];
 }
 
+/** Tiny detached fragments that aren't already removed, leaving real multi-object subjects intact. */
+export function findSpeckIndices(pieces: Pieces, removed: readonly boolean[]): number[] {
+  if (pieces.components.length < 2) return [];
+  let maxPixels = 0;
+  for (const c of pieces.components) if (c.pixels > maxPixels) maxPixels = c.pixels;
+  const total = Math.max(1, pieces.width * pieces.height);
+  const maxSpeck = Math.max(1, Math.min(maxPixels * 0.006, total * 0.0025));
+  const specks: number[] = [];
+  pieces.components.forEach((c, index) => {
+    if (!removed[index] && c.pixels < maxPixels && c.pixels <= maxSpeck) specks.push(index);
+  });
+  return specks;
+}
+
+/** Removes all currently kept tiny specks while preserving all larger pieces. */
+export function removeSpecks(pieces: Pieces, hints: readonly Hint[]): readonly Hint[] {
+  const removed = removedPieces(pieces, hints);
+  const specks = findSpeckIndices(pieces, removed);
+  if (!specks.length) return hints;
+  const picks = specks.flatMap((index) => {
+    const point = pieceCenter(pieces, index);
+    return point ? [{ label: index + 1, point }] : [];
+  });
+  return picks.length ? setPieces(pieces, hints, picks, true) : hints;
+}
+
+/** Swaps kept and removed pieces when at least one piece is in each state. */
+export function invertPieces(pieces: Pieces, hints: readonly Hint[]): readonly Hint[] {
+  const removed = removedPieces(pieces, hints);
+  const toKeep = pieces.components.flatMap((_, index) => {
+    if (!removed[index]) return [];
+    const point = pieceCenter(pieces, index);
+    return point ? [{ label: index + 1, point }] : [];
+  });
+  if (!toKeep.length || toKeep.length === pieces.components.length) return hints;
+  return [pickHint(pieces, "keep", toKeep.slice(0, 4096))];
+}
+
 function pickHint(
   pieces: Pieces,
   kind: Hint["kind"],

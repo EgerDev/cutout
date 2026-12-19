@@ -192,11 +192,29 @@ function fillRgbFromOpaque(
 }
 
 function blurAlpha(data: Uint8ClampedArray, width: number, height: number, radius: number) {
+  const r = Math.max(1, Math.round(radius));
+  const originalAlpha = new Uint8Array(width * height);
   const src = new Float32Array(width * height);
-  for (let p = 0, i = 3; p < src.length; p += 1, i += 4) src[p] = data[i]!;
+  for (let p = 0, i = 3; p < src.length; p += 1, i += 4) {
+    const a = data[i]!;
+    originalAlpha[p] = a;
+    src[p] = a;
+  }
   const scratch = new Float32Array(width * height);
-  boxFilter2D(src, src, scratch, width, height, Math.max(1, Math.round(radius)));
-  for (let p = 0, i = 3; p < src.length; p += 1, i += 4) data[i] = src[p]!;
+  if (r >= 2) {
+    const r1 = Math.floor((r + 1) / 2);
+    const r2 = Math.max(1, r - r1);
+    boxFilter2D(src, src, scratch, width, height, r1);
+    boxFilter2D(src, src, scratch, width, height, r2);
+  } else {
+    boxFilter2D(src, src, scratch, width, height, 1);
+  }
+  for (let p = 0, i = 3; p < src.length; p += 1, i += 4) {
+    const next = Math.round(src[p]!);
+    data[i] = next;
+    if (originalAlpha[p] === 0 && next > 0)
+      fillRgbFromOpaque(data, originalAlpha, width, height, p % width, Math.floor(p / width), r + 2);
+  }
 }
 
 /** E01-01: a cutout is never more opaque than its source. The identity on an opaque source. */

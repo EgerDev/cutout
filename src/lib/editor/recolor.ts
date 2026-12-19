@@ -22,7 +22,10 @@ export function applyRecolors(
     if (!from) return [];
     const to = rule.to === null ? null : parseHexColor(rule.to);
     if (rule.to !== null && !to) return [];
-    return [{ from, to }];
+    const lFrom = 0.2126 * from.r + 0.7152 * from.g + 0.0722 * from.b;
+    const lTo = to ? 0.2126 * to.r + 0.7152 * to.g + 0.0722 * to.b : 0;
+    const brightMix = lTo > 180 ? (lTo - 180) / 75 : 0;
+    return [{ from, to, lFrom, brightMix }];
   });
   if (!rules.length) return;
   const tol = Math.max(1, tolerance);
@@ -34,16 +37,33 @@ export function applyRecolors(
     const r = data[i]!,
       g = data[i + 1]!,
       b = data[i + 2]!;
-    for (const { from, to } of rules) {
-      const d2 = (r - from.r) ** 2 + (g - from.g) ** 2 + (b - from.b) ** 2;
+    for (const { from, to, lFrom, brightMix } of rules) {
+      const dr = r - from.r;
+      const dg = g - from.g;
+      const db = b - from.b;
+      const d2 = dr * dr + dg * dg + db * db;
       if (d2 > outer) continue;
-      // Share of this pixel that is the matched colour: 1 inside, fading to 0 at 2x.
-      const d = Math.sqrt(d2);
-      const t = d2 <= inner ? 1 : Math.max(0, Math.min(1, (2 * tol - d) / tol));
+      // Share of this pixel that is the matched colour: 1 inside, smoothstep fade to 0 at 2x.
+      let t: number;
+      if (d2 <= inner) t = 1;
+      else {
+        const u = Math.max(0, Math.min(1, (2 * tol - Math.sqrt(d2)) / tol));
+        t = u * u * (3 - 2 * u);
+      }
       if (to) {
-        data[i] = r + (to.r - from.r) * t;
-        data[i + 1] = g + (to.g - from.g) * t;
-        data[i + 2] = b + (to.b - from.b) * t;
+        const lPx = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const dl = lPx - lFrom;
+        // Preserve shading folds and highlights proportionally when swapping to a new hue.
+        const lumScale = lFrom > 12 ? Math.max(0.15, Math.min(2.2, lPx / lFrom)) : 1;
+        const shadedR = to.r * lumScale * (1 - brightMix) + (to.r + dl) * brightMix;
+        const shadedG = to.g * lumScale * (1 - brightMix) + (to.g + dl) * brightMix;
+        const shadedB = to.b * lumScale * (1 - brightMix) + (to.b + dl) * brightMix;
+        const targetR = shadedR + (dr - dl) * 0.5;
+        const targetG = shadedG + (dg - dl) * 0.5;
+        const targetB = shadedB + (db - dl) * 0.5;
+        data[i] = clampByte(r + (targetR - r) * t);
+        data[i + 1] = clampByte(g + (targetG - g) * t);
+        data[i + 2] = clampByte(b + (targetB - b) * t);
       } else {
         const keep = 1 - t;
         if (keep <= 0.004) {

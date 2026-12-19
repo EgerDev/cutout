@@ -14,12 +14,25 @@ import { BatchStrip } from "./batch-strip";
 import { BrushEditor } from "./brush-editor";
 import { CheckAreasOverlay } from "./check-areas-overlay";
 import { focusNextOnRemove } from "./focus-next";
-import { Stage } from "./stage";
+import { Stage, type StageReposition } from "./stage";
 import { StatusCapsule } from "./status-capsule";
 import { SubjectEditor } from "./subject-editor";
 import { Toolbar } from "./toolbar";
 import { WorkspacePanels } from "./workspace-panels";
 const MemoStage = memo(Stage);
+const stageReposition: StageReposition = {
+  read: () => {
+    const settings = activeSettings(useWorkspace.getState());
+    return { x: settings.positionX, y: settings.positionY };
+  },
+  move: (positionX, positionY) =>
+    useWorkspace.getState().changeEdit({ positionX, positionY }, "position"),
+  reset: () => {
+    const settings = activeSettings(useWorkspace.getState());
+    if (settings.positionX === 50 && settings.positionY === 50) return;
+    useWorkspace.getState().changeEdit({ positionX: 50, positionY: 50 });
+  },
+};
 const EnhanceEditor = lazy(async () => ({
   default: (await import("./enhance-editor")).EnhanceEditor,
 }));
@@ -172,6 +185,7 @@ function WorkspaceStage() {
     busy = useWorkspace((s) => s.previewBusy);
   const guides = useWorkspace((s) => s.showGuides);
   const masking = useWorkspace((s) => s.inspectMode === "mask");
+  const adjusting = useWorkspace((s) => s.phase === "adjusting");
   const errorMessage = useWorkspace((s) => s.errorMessage);
   const plain = useWorkspace((s) => passthrough(activeSettings(s)));
   const failed = active?.status === "error" && !isStopped(active) && active.error !== errorMessage;
@@ -195,6 +209,7 @@ function WorkspaceStage() {
         peeking={peeking}
         masking={masking}
         exportFile={exportFile}
+        reposition={adjusting ? stageReposition : undefined}
       >
         {checkOverlay}
       </MemoStage>

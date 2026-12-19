@@ -6,6 +6,7 @@ export function EditSlider({
   max = 100,
   unit,
   step = 1,
+  defaultValue,
   onChange,
 }: {
   readonly label: string;
@@ -15,11 +16,19 @@ export function EditSlider({
   readonly step?: number;
   /** Shown after the value and read out with it, e.g. "px", "%", "°". */
   readonly unit?: string;
+  /** Double-clicking the row or range resets to this value when provided. */
+  readonly defaultValue?: number;
   readonly onChange: (value: number) => void;
 }) {
   const text = unit ? `${value}${unit === "%" || unit === "°" ? "" : " "}${unit}` : String(value);
+  const reset =
+    defaultValue !== undefined && value !== defaultValue ? () => onChange(defaultValue) : undefined;
   return (
-    <label className="edit-slider">
+    <label
+      className="edit-slider"
+      title={reset ? `Double-click to reset to ${defaultValue}` : undefined}
+      onDoubleClick={reset}
+    >
       <span>
         {label}
         <output>{text}</output>
