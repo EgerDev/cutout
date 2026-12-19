@@ -74,7 +74,7 @@ export const INSPECT_LABELS: Readonly<Record<InspectMode, string>> = {
 };
 export type RemovalMode = "auto" | "quick" | "maximum";
 export type DecontaminateMode = "off" | "auto" | "manual";
-export type ShadowKind = "contact" | "cast";
+export type ShadowKind = "contact" | "cast" | "drop";
 export const defaultCrop = {
   backgroundZoom: 100,
   backgroundX: 50,
@@ -230,12 +230,14 @@ const HISTORY_LABELS: Readonly<Record<string, string>> = {
   stripMetadata: "Strip metadata",
   padding: "Padding",
   trimPadding: "Trim padding",
+  position: "Move subject",
   positionX: "Horizontal position",
   positionY: "Vertical position",
   scale: "Scale",
   rotate: "Rotate",
   flipX: "Flip",
   "scale,rotate,flipX": "Reset transform",
+  "scale,rotate,flipX,positionX,positionY": "Reset transform",
   sticker: "Sticker outline",
   stickerPadding: "Sticker padding",
   stickerWidth: "Outline width",
@@ -254,6 +256,7 @@ const HISTORY_LABELS: Readonly<Record<string, string>> = {
   shadowDistance: "Shadow distance",
   shadowAngle: "Shadow direction",
   shadowSpread: "Shadow spread",
+  shadowColor: "Shadow colour",
   shadowPerspective: "Shadow perspective",
   shadowSilhouette: "Shadow silhouette",
   decontaminate: "Edge colour",
@@ -321,9 +324,27 @@ export function presetPatch(
   source?: { width: number; height: number },
 ): Partial<EditSettings> {
   if (preset === "original")
-    return { preset, exportWidth: null, exportHeight: null, scale: 100, rotate: 0, flipX: false };
+    return {
+      preset,
+      exportWidth: null,
+      exportHeight: null,
+      positionX: 50,
+      positionY: 50,
+      scale: 100,
+      rotate: 0,
+      flipX: false,
+    };
   if (preset === "trim")
-    return { preset, exportWidth: null, exportHeight: null, scale: 100, rotate: 0, flipX: false };
+    return {
+      preset,
+      exportWidth: null,
+      exportHeight: null,
+      positionX: 50,
+      positionY: 50,
+      scale: 100,
+      rotate: 0,
+      flipX: false,
+    };
   const aspect = aspectCanvas(preset, source);
   if (aspect)
     return {
@@ -406,47 +427,110 @@ export function identityTransform(settings: EditSettings) {
   return settings.scale === 100 && settings.rotate === 0 && !settings.flipX;
 }
 export type Rect = Readonly<{ x: number; y: number; width: number; height: number }>;
+function positionAxis(inset: number, available: number, size: number, percent: number) {
+  if (size <= available) return inset + ((available - size) * percent) / 100;
+  // When scaled beyond the frame, moving the slider right still shifts the subject right.
+  return inset + (available - size) * (1 - percent / 100);
+}
+
 export function placement(
   bounds: Rect,
   width: number,
   height: number,
   settings: EditSettings,
 ): Rect {
-  if (settings.preset === "original")
-    return scaleRect({ x: 0, y: 0, width, height }, settings.scale);
+  const factor = settings.scale / 100;
+  if (settings.preset === "original") {
+    const bw = Math.max(1, bounds.width);
+    const bh = Math.max(1, bounds.height);
+    const fit = Math.min(width / bw, height / bh);
+    const sw = bw * fit * factor;
+    const sh = bh * fit * factor;
+    return {
+      x: positionAxis(0, width, sw, settings.positionX),
+      y: positionAxis(0, height, sh, settings.positionY),
+      width: sw,
+      height: sh,
+    };
+  }
   if (settings.preset === "trim") {
     // The crop (subject plus padding, in output pixels) is contained and centred in the
     // canvas, so a smaller preview or sheet cell, or an explicit export size, scales both.
     const pad = trimPad(settings);
     const crop = trimCanvas(bounds, settings);
     const fit = Math.min(width / Math.max(1, crop.width), height / Math.max(1, crop.height));
-    return scaleRect(
-      {
-        x: (width - crop.width * fit) / 2 + pad * fit,
-        y: (height - crop.height * fit) / 2 + pad * fit,
-        width: bounds.width * fit,
-        height: bounds.height * fit,
-      },
-      settings.scale,
-    );
+    const inset = pad * fit;
+    const sw = bounds.width * fit * factor;
+    const sh = bounds.height * fit * factor;
+    return {
+      x: positionAxis(inset, width - 2 * inset, sw, settings.positionX),
+      y: positionAxis(inset, height - 2 * inset, sh, settings.positionY),
+      width: sw,
+      height: sh,
+    };
   }
   const inset = (Math.min(width, height) * settings.padding) / 100;
-  const scale = Math.min(
-    (width - 2 * inset) / Math.max(1, bounds.width),
-    (height - 2 * inset) / Math.max(1, bounds.height),
-  );
-  const w = bounds.width * scale,
-    h = bounds.height * scale;
-  const sized = {
-    x: inset + ((width - 2 * inset - w) * settings.positionX) / 100,
-    y: inset + ((height - 2 * inset - h) * settings.positionY) / 100,
-    width: w,
-    height: h,
+  const availW = width - 2 * inset;
+  const availH = height - 2 * inset;
+  const fit = Math.min(availW / Math.max(1, bounds.width), availH / Math.max(1, bounds.height));
+  const sw = bounds.width * fit * factor;
+  const sh = bounds.height * fit * factor;
+  return {
+    x: positionAxis(inset, availW, sw, settings.positionX),
+    y: positionAxis(inset, availH, sh, settings.positionY),
+    width: sw,
+    height: sh,
   };
-  return scaleRect(sized, settings.scale);
 }
 export function trimPad(settings: Pick<EditSettings, "trimPadding">) {
   return Math.max(0, Math.round(settings.trimPadding));
+}
+/**
+ * Repositions an uncropped "original" frame using the subject's actual bounds inside it:
+ * 50% keeps exact original pixel alignment, 0%/100% align the subject cleanly to the frame
+ * edges (or pan smoothly when zoomed larger than the frame) without cliffs across 100% scale.
+ */
+export function offsetOriginalPlacement(
+  dest: Rect,
+  frame: Readonly<{ width: number; height: number }>,
+  subject: Rect,
+  width: number,
+  height: number,
+  settings: Pick<EditSettings, "positionX" | "positionY" | "rotate" | "flipX">,
+): Rect {
+  const cx0 = (width - dest.width) / 2;
+  const cy0 = (height - dest.height) / 2;
+  const fw = Math.max(1, frame.width);
+  const fh = Math.max(1, frame.height);
+  const ox = settings.flipX ? fw - subject.x - subject.width : subject.x;
+  const subjW = (subject.width / fw) * dest.width;
+  const subjH = (subject.height / fh) * dest.height;
+  const relX = ((ox + subject.width / 2) / fw - 0.5) * dest.width;
+  const relY = ((subject.y + subject.height / 2) / fh - 0.5) * dest.height;
+  const rad = (settings.rotate * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const subjCenterX = width / 2 + (relX * cos - relY * sin);
+  const subjCenterY = height / 2 + (relX * sin + relY * cos);
+  const visW = subjW * Math.abs(cos) + subjH * Math.abs(sin);
+  const visH = subjW * Math.abs(sin) + subjH * Math.abs(cos);
+  const edgeLeft = -(subjCenterX - visW / 2);
+  const edgeRight = width - (subjCenterX + visW / 2);
+  const edgeTop = -(subjCenterY - visH / 2);
+  const edgeBottom = height - (subjCenterY + visH / 2);
+  const minDx = Math.min(0, edgeLeft, edgeRight);
+  const maxDx = Math.max(0, edgeLeft, edgeRight);
+  const minDy = Math.min(0, edgeTop, edgeBottom);
+  const maxDy = Math.max(0, edgeTop, edgeBottom);
+  const dx =
+    settings.positionX <= 50
+      ? minDx * (1 - settings.positionX / 50)
+      : maxDx * ((settings.positionX - 50) / 50);
+  const dy =
+    settings.positionY <= 50
+      ? minDy * (1 - settings.positionY / 50)
+      : maxDy * ((settings.positionY - 50) / 50);
+  return { x: cx0 + dx, y: cy0 + dy, width: dest.width, height: dest.height };
 }
 /** Output size of the trim preset: the subject's bounds plus padding on each side. */
 export function trimCanvas(bounds: Rect, settings: Pick<EditSettings, "trimPadding">) {

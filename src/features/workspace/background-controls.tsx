@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { gradientCss, type BackgroundMode } from "@/lib/formats";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
+import { defaults } from "@/lib/editor/model";
 import { EditSlider } from "./edit-slider";
 
 const DEFAULT_CUSTOM_COLOR = "#f4f3ef";
@@ -156,6 +157,7 @@ export function BackgroundControls() {
             value={blurAmount}
             min={2}
             max={80}
+            defaultValue={defaults.blurAmount}
             onChange={(blurAmount) =>
               useWorkspace.getState().changeEdit({ blurAmount }, "blurAmount")
             }
@@ -223,6 +225,7 @@ export function BackgroundControls() {
             unit="°"
             value={background.angle}
             max={360}
+            defaultValue={155}
             onChange={(angle) => onBackground({ ...background, angle })}
           />
         </>

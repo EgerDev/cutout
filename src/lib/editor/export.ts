@@ -23,6 +23,8 @@ function exportsMatteOnly(s: EditSettings) {
     s.scale === 100 &&
     s.rotate === 0 &&
     !s.flipX &&
+    s.positionX === 50 &&
+    s.positionY === 50 &&
     !s.matchBackground &&
     !hasTone(s) &&
     s.exportWidth === null &&

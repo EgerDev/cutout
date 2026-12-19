@@ -30,7 +30,7 @@ const settings = z.object({
   padding: number(0, 40),
   positionX: number(0, 100),
   positionY: number(0, 100),
-  scale: number(50, 200),
+  scale: number(25, 300),
   rotate: number(-180, 180),
   flipX: z.boolean(),
   exportWidth: dimension,

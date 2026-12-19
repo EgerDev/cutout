@@ -28,6 +28,7 @@ export function SubjectToneControls() {
     if (!url) return;
     const image = new Image();
     image.onload = () => {
+      if (!image.naturalWidth || !image.naturalHeight) return;
       const fit = Math.min(144 / image.naturalWidth, 96 / image.naturalHeight);
       strip.current?.querySelectorAll("canvas").forEach((canvas, index) => {
         const ctx = canvas.getContext("2d");
@@ -77,6 +78,7 @@ export function SubjectToneControls() {
           max={max}
           step={key === "exposure" ? 0.1 : 1}
           value={s[key]}
+          defaultValue={0}
           onChange={(value) => change({ [key]: value, toneEnabled: true }, key)}
         />
       ))}

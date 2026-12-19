@@ -3,9 +3,15 @@ import { toProcessableFile } from "../files.ts";
 import { decontaminatePixels, parseHexColor } from "./decontaminate.ts";
 import { applyHintMask } from "./hints.ts";
 import { applyRecolors } from "./recolor.ts";
-import { StrokeMask, compositeMask } from "./soft-stroke.ts";
+import {
+  StrokeMask,
+  compositeMask,
+  releaseStrokeScratch,
+  type SmartGuide,
+} from "./soft-stroke.ts";
 import { resizeBitmap } from "../bitmap-resize.ts";
 import { type EditSettings, type Hint, type Rect, type Stroke } from "./model.ts";
+import { closePreview, liveBitmap } from "./resources.ts";
 
 export async function pngSize(blob: Blob): Promise<{ width: number; height: number } | null> {
   if (blob.size < 24) return null;
@@ -117,6 +123,7 @@ export function paintStroke(
   source: CanvasImageSource,
   width: number,
   height: number,
+  guide?: SmartGuide,
 ) {
   const first = stroke.points[0];
   if (!first) return;
@@ -127,7 +134,12 @@ export function paintStroke(
     const radius = Math.max(0.5, (stroke.size * Math.min(width, height)) / 2);
     const points = stroke.points.map((p) => ({ x: p.x * width, y: p.y * height }));
     const mask = StrokeMask.around(points, radius, radius * (hardness / 100), width, height);
-    mask.addAll(points);
+    let smartGuide = stroke.preserveDetails ? guide : undefined;
+    if (stroke.preserveDetails && !smartGuide && source instanceof HTMLCanvasElement) {
+      const read = source.getContext("2d")?.getImageData(0, 0, source.width, source.height);
+      if (read) smartGuide = read;
+    }
+    mask.addAll(points, smartGuide);
     const rect = { x: mask.left, y: mask.top, width: mask.width, height: mask.height };
     // Flow caps the stroke's strength; the mask keeps overlaps from adding up past it.
     compositeMask(ctx, mask, rect, stroke.mode, source, Math.min(1, Math.max(0.02, flow / 100)));
@@ -213,12 +225,21 @@ async function paintStrokes(result: Blob, source: File, strokes: readonly Stroke
     const original = await sourceBitmap(source, canvas.width, canvas.height);
     let plate: ReturnType<typeof canvas2d> | undefined;
     try {
-      plate = canvas2d(canvas.width, canvas.height);
+      const needsGuide = strokes.some((stroke) => stroke.preserveDetails);
+      plate = canvas2d(
+        canvas.width,
+        canvas.height,
+        needsGuide ? { willReadFrequently: true } : undefined,
+      );
       plate.context.drawImage(original.bitmap, 0, 0, canvas.width, canvas.height);
+      const guide = needsGuide
+        ? plate.context.getImageData(0, 0, canvas.width, canvas.height)
+        : undefined;
       for (const stroke of strokes)
-        paintStroke(context, stroke, plate.canvas, canvas.width, canvas.height);
+        paintStroke(context, stroke, plate.canvas, canvas.width, canvas.height, guide);
       return await encodeCanvas(canvas);
     } finally {
+      releaseStrokeScratch();
       original.release();
       if (plate) {
         plate.canvas.width = 0;
@@ -247,7 +268,8 @@ export type Matte = Readonly<{
 
 /** The matte as a drawable: its shared bitmap, or a fresh decode the caller owns. */
 export async function matteBitmap(matte: Matte): Promise<{ bitmap: ImageBitmap; owned: boolean }> {
-  if (matte.bitmap) return { bitmap: matte.bitmap, owned: false };
+  const shared = liveBitmap(matte.bitmap);
+  if (shared) return { bitmap: shared, owned: false };
   return { bitmap: await createImageBitmap(matte.blob ?? (await matte.encode())), owned: true };
 }
 type Cached = Readonly<{
@@ -367,11 +389,21 @@ export function editedMatte(
     signal?.throwIfAborted();
     // Edge cleanup is 50 KB of code: load it with the first render, not with the page.
     const { alphaBounds, applyEdgeDetailed } = await import("../defringe.ts");
+    const preEdge = await finishMattePixels(
+      await brushBlob(work, source, settings.strokes),
+      settings,
+      ratio,
+    );
+    signal?.throwIfAborted();
     const edge = await applyEdgeDetailed(
-      await finishMattePixels(await brushBlob(work, source, settings.strokes), settings, ratio),
+      preEdge,
       Math.round(settings.feather * ratio),
       Math.round(settings.choke * ratio),
     );
+    if (signal?.aborted) {
+      closePreview(edge.bitmap);
+      signal.throwIfAborted();
+    }
     const shared = { blob: edge.blob, bitmap: edge.bitmap, encode: edge.encode, ratio };
     if (!wantTight) {
       const size = edge.bitmap
@@ -429,19 +461,82 @@ export function editedMatte(
     });
   }
   mattes.set(result, entry);
+  if (cached?.maxSide) {
+    // Retire superseded preview bitmaps once any concurrent cache-hit reader has retained them.
+    void cached.pending.then(
+      (old) =>
+        queueMicrotask(() =>
+          queueMicrotask(() => {
+            if (old.bitmap) closePreview(old.bitmap);
+          }),
+        ),
+      () => {},
+    );
+  }
   pending.catch(() => {
     if (mattes.get(result)?.pending === pending) mattes.delete(result);
   });
   return pending;
 }
 
-async function finishMattePixels(blob: Blob, settings: EditSettings, ratio = 1): Promise<Blob> {
+let finished: {
+  blob: Blob;
+  ratio: number;
+  hints: EditSettings["hints"];
+  recolors: EditSettings["recolors"];
+  recolorTolerance: number;
+  decontaminate: EditSettings["decontaminate"];
+  decontaminateAmount: number;
+  decontaminateWidth: number;
+  decontaminateColor: string | null;
+  pending: Promise<Blob>;
+} | null = null;
+
+function finishMattePixels(blob: Blob, settings: EditSettings, ratio = 1): Promise<Blob> {
   if (
     settings.hints.length === 0 &&
     settings.recolors.length === 0 &&
     settings.decontaminate === "off"
   )
-    return blob;
+    return Promise.resolve(blob);
+  const hit = finished;
+  if (
+    hit &&
+    hit.blob === blob &&
+    hit.ratio === ratio &&
+    hit.hints === settings.hints &&
+    hit.recolors === settings.recolors &&
+    hit.recolorTolerance === settings.recolorTolerance &&
+    hit.decontaminate === settings.decontaminate &&
+    hit.decontaminateAmount === settings.decontaminateAmount &&
+    hit.decontaminateWidth === settings.decontaminateWidth &&
+    hit.decontaminateColor === settings.decontaminateColor
+  )
+    return hit.pending;
+  const pending = runFinishMattePixels(blob, settings, ratio);
+  finished = {
+    blob,
+    ratio,
+    hints: settings.hints,
+    recolors: settings.recolors,
+    recolorTolerance: settings.recolorTolerance,
+    decontaminate: settings.decontaminate,
+    decontaminateAmount: settings.decontaminateAmount,
+    decontaminateWidth: settings.decontaminateWidth,
+    decontaminateColor: settings.decontaminateColor,
+    pending,
+  };
+  pending.catch(() => {
+    if (finished?.pending === pending) finished = null;
+  });
+  return pending;
+}
+
+async function runFinishMattePixels(
+  blob: Blob,
+  settings: EditSettings,
+  ratio = 1,
+): Promise<Blob> {
   const bitmap = await createImageBitmap(blob);
   const { canvas, context } = canvas2d(bitmap.width, bitmap.height);
   try {

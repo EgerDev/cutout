@@ -3,7 +3,7 @@ import { memo } from "react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
-import { PRESETS, type RemovalMode, type ShadowKind } from "@/lib/editor/model";
+import { defaults, PRESETS, type RemovalMode, type ShadowKind } from "@/lib/editor/model";
 import { ExportEstimate } from "./export-estimate";
 import { EditSlider } from "./edit-slider";
 import { SubjectToneControls } from "./subject-tone-controls";
@@ -91,6 +91,7 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
               unit="px"
               value={settings.trimPadding}
               max={400}
+              defaultValue={24}
               onChange={(trimPadding) => change({ trimPadding }, "trimPadding")}
             />
             <p className="edit-note">
@@ -98,71 +99,75 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
             </p>
           </>
         ) : settings.preset !== "original" ? (
-          <>
-            <EditSlider
-              label="Padding"
-              unit="%"
-              value={settings.padding}
-              max={40}
-              onChange={(padding) => change({ padding }, "padding")}
-            />
-            <div className="alignment" role="group" aria-label="Align subject">
-              <div className="alignment-grid">
-                {[
-                  "top left",
-                  "top centre",
-                  "top right",
-                  "middle left",
-                  "centre",
-                  "middle right",
-                  "bottom left",
-                  "bottom centre",
-                  "bottom right",
-                ].map((label, i) => {
-                  const positionX = (i % 3) * 50;
-                  const positionY = Math.floor(i / 3) * 50;
-                  return (
-                    <button
-                      type="button"
-                      key={label}
-                      aria-label={`Align ${label}`}
-                      aria-pressed={
-                        settings.positionX === positionX && settings.positionY === positionY
-                      }
-                      onClick={() => change({ positionX, positionY })}
-                    />
-                  );
-                })}
-              </div>
-              <div>
-                <h4 className="text-[13px] font-semibold">Align subject</h4>
-                <p className="edit-note">
-                  Place it in the space left by the preset, then fine-tune below.
-                </p>
-              </div>
-            </div>
-            <EditSlider
-              label="Horizontal position"
-              unit="%"
-              value={settings.positionX}
-              onChange={(positionX) => change({ positionX }, "positionX")}
-            />
-            <EditSlider
-              label="Vertical position"
-              unit="%"
-              value={settings.positionY}
-              onChange={(positionY) => change({ positionY }, "positionY")}
-            />
-          </>
+          <EditSlider
+            label="Padding"
+            unit="%"
+            value={settings.padding}
+            max={40}
+            defaultValue={defaults.padding}
+            onChange={(padding) => change({ padding }, "padding")}
+          />
         ) : (
-          <p className="edit-note">Choose a preset to fit the subject with adjustable padding.</p>
+          <p className="edit-note">
+            Keeps the original frame. Scale, position or choose a preset to reframe.
+          </p>
         )}
+        <div className="alignment" role="group" aria-label="Align subject">
+          <div className="alignment-grid">
+            {[
+              "top left",
+              "top centre",
+              "top right",
+              "middle left",
+              "centre",
+              "middle right",
+              "bottom left",
+              "bottom centre",
+              "bottom right",
+            ].map((label, i) => {
+              const positionX = (i % 3) * 50;
+              const positionY = Math.floor(i / 3) * 50;
+              return (
+                <button
+                  type="button"
+                  key={label}
+                  aria-label={`Align ${label}`}
+                  aria-pressed={
+                    settings.positionX === positionX && settings.positionY === positionY
+                  }
+                  onClick={() => change({ positionX, positionY })}
+                />
+              );
+            })}
+          </div>
+          <div>
+            <h4 className="text-[13px] font-semibold">Align subject</h4>
+            <p className="edit-note">
+              Snap to an edge or corner, drag directly on the canvas, or fine-tune below.
+            </p>
+          </div>
+        </div>
+        <EditSlider
+          label="Horizontal position"
+          unit="%"
+          value={settings.positionX}
+          defaultValue={50}
+          onChange={(positionX) => change({ positionX }, "positionX")}
+        />
+        <EditSlider
+          label="Vertical position"
+          unit="%"
+          value={settings.positionY}
+          defaultValue={50}
+          onChange={(positionY) => change({ positionY }, "positionY")}
+        />
         <EditSlider
           label="Scale"
           unit="%"
           value={settings.scale}
-          min={50}
-          max={200}
+          min={25}
+          max={300}
+          defaultValue={100}
           onChange={(scale) => change({ scale }, "scale")}
         />
         <EditSlider
@@ -171,6 +176,7 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
           value={settings.rotate}
           min={-180}
           max={180}
+          defaultValue={0}
           onChange={(rotate) => change({ rotate }, "rotate")}
         />
         <div className="editor-actions">
@@ -211,7 +217,9 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => change({ scale: 100, rotate: 0, flipX: false })}
+            onClick={() =>
+              change({ scale: 100, rotate: 0, flipX: false, positionX: 50, positionY: 50 })
+            }
           >
             Reset transform
           </Button>
@@ -249,13 +257,24 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
               >
                 <option value="contact">Contact</option>
                 <option value="cast">Cast</option>
+                <option value="drop">Drop</option>
               </select>
+            </label>
+            <label className="edit-label">
+              Colour
+              <input
+                aria-label="Shadow colour"
+                type="color"
+                value={settings.shadowColor}
+                onChange={(e) => change({ shadowColor: e.target.value }, "shadowColor")}
+              />
             </label>
             <EditSlider
               label="Shadow opacity"
               unit="%"
               value={settings.shadowOpacity}
               max={80}
+              defaultValue={defaults.shadowOpacity}
               onChange={(shadowOpacity) => change({ shadowOpacity }, "shadowOpacity")}
             />
             <EditSlider
@@ -263,6 +282,7 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
               value={settings.shadowSoftness}
               min={1}
               max={30}
+              defaultValue={defaults.shadowSoftness}
               onChange={(shadowSoftness) => change({ shadowSoftness }, "shadowSoftness")}
             />
             <EditSlider
@@ -270,39 +290,47 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
               value={settings.shadowDistance}
               min={-5}
               max={10}
+              defaultValue={defaults.shadowDistance}
               onChange={(shadowDistance) => change({ shadowDistance }, "shadowDistance")}
             />
-            {settings.shadowKind === "cast" ? (
+            {settings.shadowKind !== "contact" ? (
               <>
                 <EditSlider
                   label="Direction"
                   unit="°"
                   value={settings.shadowAngle}
                   max={360}
+                  defaultValue={defaults.shadowAngle}
                   onChange={(shadowAngle) => change({ shadowAngle }, "shadowAngle")}
                 />
                 <EditSlider
                   label="Spread"
                   value={settings.shadowSpread}
                   max={40}
+                  defaultValue={defaults.shadowSpread}
                   onChange={(shadowSpread) => change({ shadowSpread }, "shadowSpread")}
                 />
-                <EditSlider
-                  label="Perspective"
-                  value={settings.shadowPerspective}
-                  max={80}
-                  onChange={(shadowPerspective) =>
-                    change({ shadowPerspective }, "shadowPerspective")
-                  }
-                />
-                <label className="edit-check">
-                  <input
-                    type="checkbox"
-                    checked={settings.shadowSilhouette}
-                    onChange={(e) => change({ shadowSilhouette: e.target.checked })}
-                  />
-                  Use subject silhouette
-                </label>
+                {settings.shadowKind === "cast" ? (
+                  <>
+                    <EditSlider
+                      label="Perspective"
+                      value={settings.shadowPerspective}
+                      max={80}
+                      defaultValue={defaults.shadowPerspective}
+                      onChange={(shadowPerspective) =>
+                        change({ shadowPerspective }, "shadowPerspective")
+                      }
+                    />
+                    <label className="edit-check">
+                      <input
+                        type="checkbox"
+                        checked={settings.shadowSilhouette}
+                        onChange={(e) => change({ shadowSilhouette: e.target.checked })}
+                      />
+                      Use subject silhouette
+                    </label>
+                  </>
+                ) : null}
               </>
             ) : null}
           </>
@@ -335,6 +363,7 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
               label="Amount"
               unit="%"
               value={settings.decontaminateAmount}
+              defaultValue={defaults.decontaminateAmount}
               onChange={(decontaminateAmount) =>
                 change({ decontaminateAmount }, "decontaminateAmount")
               }
@@ -345,6 +374,7 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
               value={settings.decontaminateWidth}
               min={1}
               max={24}
+              defaultValue={defaults.decontaminateWidth}
               onChange={(decontaminateWidth) =>
                 change({ decontaminateWidth }, "decontaminateWidth")
               }
@@ -380,6 +410,7 @@ export const AdvancedAdjust = memo(function AdvancedAdjust() {
             label="Strength"
             unit="%"
             value={settings.matchStrength}
+            defaultValue={defaults.matchStrength}
             onChange={(matchStrength) => change({ matchStrength }, "matchStrength")}
           />
         ) : null}

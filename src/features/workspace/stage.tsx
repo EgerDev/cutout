@@ -21,6 +21,12 @@ import { subscribeTheme, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { liveBitmap, retainPreview } from "@/lib/editor/resources";
 
+export type StageReposition = Readonly<{
+  read: () => { x: number; y: number };
+  move: (x: number, y: number) => void;
+  reset: () => void;
+}>;
+
 export function Stage({
   sourceUrl,
   preview,
@@ -33,6 +39,7 @@ export function Stage({
   children,
   masking,
   exportFile,
+  reposition,
 }: {
   sourceUrl?: string;
   preview?: ImageBitmap | null;
@@ -47,6 +54,8 @@ export function Stage({
   children?: React.ReactNode;
   masking?: boolean;
   exportFile?: File | null;
+  /** Enables dragging on the stage to reposition the subject while adjusting. */
+  reposition?: StageReposition;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -58,6 +67,15 @@ export function Stage({
   }, []);
   const wipe = useRef(50);
   const dragging = useRef(false);
+  const moving = useRef<{
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+  } | null>(null);
   const gpuOnRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [settled, setSettled] = useState(false);
@@ -295,26 +313,77 @@ export function Stage({
   const showResult = Boolean(resultUrl || resultBitmap) && !peeking;
   const split = comparing && showResult && !masking;
   const client = readClient();
+  const canMove = Boolean(reposition) && showResult && !split && !peeking && !masking;
   const canDrag =
-    Boolean(exportFile) && showResult && !split && !peeking && !client.ios && !client.android;
+    Boolean(exportFile) &&
+    showResult &&
+    !split &&
+    !peeking &&
+    !canMove &&
+    !client.ios &&
+    !client.android;
   const ar = width > 0 && height > 0 ? width / height : 0;
   const cssFill = ar ? { ["--stage-ar" as string]: String(ar) } : {};
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !split) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragging.current = true;
-    event.currentTarget.setAttribute("data-dragging", "true");
-    setWipe(fromClientX(event.clientX));
+    if (event.button !== 0) return;
+    if (event.target instanceof HTMLElement && event.target.closest("button, a, input")) return;
+    if (split) {
+      event.preventDefault();
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        /* synthetic pointers still drag */
+      }
+      dragging.current = true;
+      event.currentTarget.setAttribute("data-dragging", "true");
+      setWipe(fromClientX(event.clientX));
+      return;
+    }
+    if (canMove && reposition) {
+      event.preventDefault();
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        /* synthetic pointers still drag */
+      }
+      const start = reposition.read();
+      moving.current = {
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        startX: start.x,
+        startY: start.y,
+        lastX: start.x,
+        lastY: start.y,
+      };
+      event.currentTarget.setAttribute("data-dragging", "true");
+    }
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (dragging.current) setWipe(fromClientX(event.clientX));
+    if (dragging.current) {
+      setWipe(fromClientX(event.clientX));
+      return;
+    }
+    const drag = moving.current;
+    if (drag && drag.pointerId === event.pointerId && reposition) {
+      const box = frame.current?.getBoundingClientRect();
+      if (!box || box.width <= 0 || box.height <= 0) return;
+      const dx = ((event.clientX - drag.clientX) / box.width) * 100;
+      const dy = ((event.clientY - drag.clientY) / box.height) * 100;
+      const nextX = Math.max(0, Math.min(100, Math.round(drag.startX + dx)));
+      const nextY = Math.max(0, Math.min(100, Math.round(drag.startY + dy)));
+      if (nextX === drag.lastX && nextY === drag.lastY) return;
+      drag.lastX = nextX;
+      drag.lastY = nextY;
+      reposition.move(nextX, nextY);
+    }
   };
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
     dragging.current = false;
+    moving.current = null;
     event.currentTarget.removeAttribute("data-dragging");
   };
 
@@ -364,17 +433,34 @@ export function Stage({
           ar && "has-ar",
           !gpuOn && showResult && "checker",
           split && "cursor-ew-resize touch-none select-none",
+          canMove && "cursor-move touch-none select-none",
           canDrag && "cursor-grab",
         )}
         style={cssFill}
         draggable={canDrag}
-        title={canDrag ? "Drag the cutout to another window" : undefined}
+        title={
+          canDrag
+            ? "Drag the cutout to another window"
+            : canMove
+              ? "Drag to reposition the subject, double-click to centre"
+              : undefined
+        }
         onDragStart={canDrag ? onDragStart : undefined}
         onDragEnd={onDragEnd}
-        onPointerDown={split ? onPointerDown : undefined}
-        onPointerMove={split ? onPointerMove : undefined}
-        onPointerUp={split ? onPointerUp : undefined}
-        onPointerCancel={split ? onPointerUp : undefined}
+        onPointerDown={split || canMove ? onPointerDown : undefined}
+        onPointerMove={split || canMove ? onPointerMove : undefined}
+        onPointerUp={split || canMove ? onPointerUp : undefined}
+        onPointerCancel={split || canMove ? onPointerUp : undefined}
+        onLostPointerCapture={split || canMove ? onPointerUp : undefined}
+        onDoubleClick={
+          canMove && reposition
+            ? (event) => {
+                if (event.target instanceof HTMLElement && event.target.closest("button, a, input"))
+                  return;
+                reposition.reset();
+              }
+            : undefined
+        }
         onAnimationEnd={(event) => {
           if (event.target === event.currentTarget) setSettled(true);
         }}

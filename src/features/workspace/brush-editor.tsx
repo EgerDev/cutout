@@ -8,19 +8,23 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
 } from "react";
-import { Blend, Brush, Eraser, Redo2, Slash, Undo2 } from "lucide-react";
+import { Blend, Brush, Eraser, Redo2, Slash, Sparkles, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
 import {
   MATTE_PREVIEW_MAX,
-  brushBlob,
   canvas2d,
   matteInputFor,
   paintStroke,
   sourceBitmap,
 } from "@/lib/editor/canvas";
-import { StrokeMask, compositeMask } from "@/lib/editor/soft-stroke";
+import {
+  StrokeMask,
+  compositeMask,
+  releaseStrokeScratch,
+  type SmartGuide,
+} from "@/lib/editor/soft-stroke";
 import { MAX_SIZE, MIN_SIZE, penStrokeSize } from "@/lib/brush-pressure";
 import { isTypingTarget } from "@/lib/utils";
 import type { Point, Stroke } from "@/lib/editor/model";
@@ -32,12 +36,14 @@ import { ZoomControls } from "./zoom-controls";
 import "./brush-precision.css";
 
 type Mode = Stroke["mode"];
+type Backdrop = "checker" | "dark" | "light";
 type Gesture = {
   pointer: number;
   mode: Mode;
   size: number;
   hardness: number;
   flow: number;
+  preserveDetails: boolean;
   line: boolean;
   points: Point[];
   /** Earlier parts of a stroke too long for one (4096 points each), saved as strokes of their own. */
@@ -55,6 +61,7 @@ type Draft = Readonly<{
 }>;
 
 const MAX_STROKES = 500;
+const MAX_SNAPSHOTS = 12;
 /** The renderer clamps stroke opacity at 2%. */
 const MIN_FLOW = 2;
 const SIZE_STEPS = 1000;
@@ -72,6 +79,11 @@ const EDGE_PRESETS = [
   ["Soft", 50],
   ["Feather", 100],
 ] as const;
+const BACKDROPS: readonly { value: Backdrop; label: string }[] = [
+  { value: "checker", label: "Checker" },
+  { value: "dark", label: "Dark" },
+  { value: "light", label: "Light" },
+];
 /** One scale for the readout: the chips name the presets, the value says how soft. */
 const edgeLabel = (softness: number) => (softness ? `Soft ${softness}%` : "Hard");
 /** Size slider is logarithmic: fine control for small brushes, still reaching 30%. */
@@ -80,8 +92,20 @@ const stepOf = (size: number) =>
   Math.round((Math.log(size / MIN_SIZE) / Math.log(MAX_SIZE / MIN_SIZE)) * SIZE_STEPS);
 const clampSize = (size: number) => Math.min(MAX_SIZE, Math.max(MIN_SIZE, size));
 
+type Snapshot = { strokes: readonly Stroke[]; bitmap: ImageBitmap };
+
+function sameStrokeList(a: readonly Stroke[], b: readonly Stroke[]) {
+  return a.length === b.length && a.every((stroke, i) => stroke === b[i]);
+}
+
 function strokeFor(
-  { mode, size, hardness, flow }: Pick<Gesture, "mode" | "size" | "hardness" | "flow">,
+  {
+    mode,
+    size,
+    hardness,
+    flow,
+    preserveDetails,
+  }: Pick<Gesture, "mode" | "size" | "hardness" | "flow" | "preserveDetails">,
   points: readonly Point[],
 ): Stroke {
   return {
@@ -90,6 +114,7 @@ function strokeFor(
     points,
     ...(hardness < 100 ? { hardness } : {}),
     ...(flow < 100 ? { flow } : {}),
+    ...(preserveDetails ? { preserveDetails: true } : {}),
   };
 }
 
@@ -106,8 +131,10 @@ export function BrushEditor({
     [size, setSize] = useState(0.05),
     [softness, setSoftness] = useState(0),
     [flow, setFlow] = useState(100),
+    [smart, setSmart] = useState(false),
     [line, setLine] = useState(false),
     [overlay, setOverlay] = useState(false),
+    [backdrop, setBackdrop] = useState<Backdrop>("checker"),
     [original, setOriginal] = useState(false),
     [note, setNote] = useState("");
   const hardness = 100 - softness;
@@ -116,6 +143,9 @@ export function BrushEditor({
   const canvas = useRef<HTMLCanvasElement>(null),
     ghost = useRef<HTMLCanvasElement>(null),
     source = useRef<HTMLCanvasElement | null>(null),
+    sourcePixels = useRef<SmartGuide | null>(null),
+    cleanBase = useRef<{ result: Blob; sourceFile: File; bitmap: ImageBitmap } | null>(null),
+    snapshots = useRef<Snapshot[]>([]),
     base = useRef<ImageBitmap | null>(null),
     gesture = useRef<Gesture | null>(null),
     guide = useRef<SVGLineElement>(null),
@@ -131,6 +161,42 @@ export function BrushEditor({
   const ready = Boolean(strokes && loaded?.result === result && loaded?.strokes === strokes);
   const endpoint = strokes?.at(-1)?.points.at(-1);
 
+  const getGuide = useCallback((): SmartGuide | undefined => {
+    if (sourcePixels.current) return sourcePixels.current;
+    const plate = source.current;
+    if (!plate || !plate.width || !plate.height) return undefined;
+    const read = plate
+      .getContext("2d", { willReadFrequently: true })
+      ?.getImageData(0, 0, plate.width, plate.height);
+    if (read) sourcePixels.current = read;
+    return read ?? undefined;
+  }, []);
+
+  const findSnapshot = useCallback((key: readonly Stroke[]) => {
+    const list = snapshots.current;
+    const index = list.findIndex((entry) => sameStrokeList(entry.strokes, key));
+    if (index < 0) return undefined;
+    const [hit] = list.splice(index, 1);
+    if (!hit) return undefined;
+    list.push(hit);
+    return hit.bitmap;
+  }, []);
+
+  const cacheSnapshot = useCallback((key: readonly Stroke[], bitmap: ImageBitmap) => {
+    const list = snapshots.current;
+    const index = list.findIndex((entry) => sameStrokeList(entry.strokes, key));
+    if (index >= 0) {
+      const [existing] = list.splice(index, 1);
+      if (existing && existing.bitmap !== bitmap) existing.bitmap.close();
+    }
+    list.push({ strokes: key, bitmap });
+    while (list.length > MAX_SNAPSHOTS) {
+      const oldest = list.shift();
+      if (oldest && oldest.bitmap !== bitmap) oldest.bitmap.close();
+    }
+    base.current = bitmap;
+  }, []);
+
   // A fresh draft from the workspace each time the dialog opens; closing discards it.
   useEffect(() => {
     const state = useWorkspace.getState();
@@ -138,8 +204,10 @@ export function BrushEditor({
     const start = activeSettings(state).strokes;
     setDraft({ id: state.activeId, start, strokes: start, redo: [] });
     setMode("erase");
+    setSmart(false);
     setLine(false);
     setOverlay(false);
+    setBackdrop("checker");
     setOriginal(false);
     setNote("");
     return () => setDraft(null);
@@ -154,13 +222,18 @@ export function BrushEditor({
     return () => {
       gesture.current = null;
       painted.current = null;
-      base.current?.close();
       base.current = null;
+      for (const entry of snapshots.current) entry.bitmap.close();
+      snapshots.current = [];
+      cleanBase.current?.bitmap.close();
+      cleanBase.current = null;
+      sourcePixels.current = null;
       if (source.current) {
         source.current.width = 0;
         source.current.height = 0;
         source.current = null;
       }
+      releaseStrokeScratch();
     };
   }, [open, result, sourceFile]);
   useEffect(() => {
@@ -169,6 +242,22 @@ export function BrushEditor({
     const last = painted.current,
       target = canvas.current,
       stroke = strokes.at(-1);
+
+    // Instant undo/redo hit from the snapshot ring: zero re-encode or stroke replay.
+    const snap = last?.result === result ? findSnapshot(strokes) : undefined;
+    if (snap && target) {
+      const ctx = target.getContext("2d");
+      if (ctx) {
+        live.current = null;
+        ctx.clearRect(0, 0, target.width, target.height);
+        ctx.drawImage(snap, 0, 0);
+        base.current = snap;
+        painted.current = { result, strokes };
+        setLoaded(painted.current);
+        return;
+      }
+    }
+
     if (
       last?.result === result &&
       stroke &&
@@ -185,20 +274,64 @@ export function BrushEditor({
         else {
           ctx.clearRect(0, 0, target.width, target.height);
           ctx.drawImage(base.current, 0, 0);
-          paintStroke(ctx, stroke, source.current, target.width, target.height);
+          paintStroke(
+            ctx,
+            stroke,
+            source.current,
+            target.width,
+            target.height,
+            stroke.preserveDetails ? getGuide() : undefined,
+          );
         }
-        void createImageBitmap(target).then((next) => {
-          if (cancelled) return next.close();
-          base.current?.close();
-          base.current = next;
-          painted.current = { result, strokes };
-          setLoaded(painted.current);
-        });
+        void createImageBitmap(target).then(
+          (next) => {
+            if (cancelled) return next.close();
+            cacheSnapshot(strokes, next);
+            painted.current = { result, strokes };
+            setLoaded(painted.current);
+          },
+          (e: unknown) => {
+            if (!cancelled) setError(e instanceof Error ? e.message : "Could not update the brush.");
+          },
+        );
         return () => {
           cancelled = true;
         };
       }
     }
+
+    // Undo past the snapshot window: replay in memory on cleanBase without decoding or PNG roundtrip.
+    if (
+      cleanBase.current?.result === result &&
+      cleanBase.current.sourceFile === sourceFile &&
+      target &&
+      source.current
+    ) {
+      const ctx = target.getContext("2d");
+      if (ctx) {
+        live.current = null;
+        ctx.clearRect(0, 0, target.width, target.height);
+        ctx.drawImage(cleanBase.current.bitmap, 0, 0, target.width, target.height);
+        const guideData = strokes.some((s) => s.preserveDetails) ? getGuide() : undefined;
+        for (const s of strokes)
+          paintStroke(ctx, s, source.current, target.width, target.height, guideData);
+        void createImageBitmap(target).then(
+          (next) => {
+            if (cancelled) return next.close();
+            cacheSnapshot(strokes, next);
+            painted.current = { result, strokes };
+            setLoaded(painted.current);
+          },
+          (e: unknown) => {
+            if (!cancelled) setError(e instanceof Error ? e.message : "Could not update the brush.");
+          },
+        );
+        return () => {
+          cancelled = true;
+        };
+      }
+    }
+
     setLoaded(null);
     setError("");
     gesture.current = null;
@@ -209,7 +342,7 @@ export function BrushEditor({
       try {
         // The editor shows at most MATTE_PREVIEW_MAX, so replay strokes on the cached preview copy.
         const work = await matteInputFor(result, MATTE_PREVIEW_MAX);
-        bitmap = await createImageBitmap(await brushBlob(work.blob, sourceFile, strokes));
+        bitmap = await createImageBitmap(work.blob);
         plate = await sourceBitmap(sourceFile, bitmap.width, bitmap.height);
         if (cancelled) return;
         const target = canvas.current;
@@ -219,9 +352,16 @@ export function BrushEditor({
         target.height = Math.round(bitmap.height * scale);
         const ctx = target.getContext("2d");
         if (!ctx) throw new Error("Canvas is unavailable");
-        const layer = canvas2d(target.width, target.height);
+        const layer = canvas2d(target.width, target.height, { willReadFrequently: true });
         layer.context.drawImage(plate.bitmap, 0, 0, target.width, target.height);
         ctx.drawImage(bitmap, 0, 0, target.width, target.height);
+        const cleanBitmap = await createImageBitmap(target);
+        if (cancelled) {
+          cleanBitmap.close();
+          layer.canvas.width = 0;
+          layer.canvas.height = 0;
+          return;
+        }
         // The photo under the cutout: Show original, and the faded guide in Restore.
         const under = ghost.current;
         if (under) {
@@ -229,20 +369,27 @@ export function BrushEditor({
           under.height = target.height;
           under.getContext("2d")?.drawImage(layer.canvas, 0, 0);
         }
-        const nextBase = await createImageBitmap(target);
-        if (cancelled) {
-          nextBase.close();
-          layer.canvas.width = 0;
-          layer.canvas.height = 0;
-          return;
-        }
         if (source.current) {
           source.current.width = 0;
           source.current.height = 0;
         }
         source.current = layer.canvas;
-        base.current?.close();
-        base.current = nextBase;
+        sourcePixels.current = null;
+        cleanBase.current?.bitmap.close();
+        cleanBase.current = { result, sourceFile, bitmap: cleanBitmap };
+        for (const entry of snapshots.current) entry.bitmap.close();
+        snapshots.current = [];
+        if (strokes.length > 0) {
+          const guideData = strokes.some((s) => s.preserveDetails) ? getGuide() : undefined;
+          for (const s of strokes)
+            paintStroke(ctx, s, layer.canvas, target.width, target.height, guideData);
+        }
+        const nextBase = await createImageBitmap(target);
+        if (cancelled) {
+          nextBase.close();
+          return;
+        }
+        cacheSnapshot(strokes, nextBase);
         painted.current = { result, strokes };
         setLoaded(painted.current);
       } catch (e) {
@@ -255,7 +402,7 @@ export function BrushEditor({
     return () => {
       cancelled = true;
     };
-  }, [open, result, sourceFile, strokes]);
+  }, [open, result, sourceFile, strokes, cacheSnapshot, findSnapshot, getGuide]);
 
   useEffect(() => {
     if (!open) return;
@@ -283,6 +430,7 @@ export function BrushEditor({
       if (key === "e") setMode("erase");
       else if (key === "r") setMode("restore");
       else if (key === "x") setMode((value) => (value === "erase" ? "restore" : "erase"));
+      else if (key === "s") setSmart((value) => !value);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -358,12 +506,14 @@ export function BrushEditor({
   const zoomer = useCanvasZoom(viewport, surface, { enabled: open, onGestureStart: cancelGesture });
   const { zoom } = zoomer;
 
-  function point(e: PointerEvent<HTMLCanvasElement>): Point {
-    const r = e.currentTarget.getBoundingClientRect();
+  function pointFromRect(clientX: number, clientY: number, r: DOMRect): Point {
     return {
-      x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
-      y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+      x: Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width))),
+      y: Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height))),
     };
+  }
+  function point(e: PointerEvent<HTMLCanvasElement>): Point {
+    return pointFromRect(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
   }
   function paintLive(points: readonly Point[], g: Gesture) {
     const c = canvas.current,
@@ -374,7 +524,7 @@ export function BrushEditor({
       return;
     }
     const [a, b = a] = points.map((p) => ({ x: p.x * c.width, y: p.y * c.height }));
-    const rect = a && b ? g.mask.add(a, b) : null;
+    const rect = a && b ? g.mask.add(a, b, g.preserveDetails ? getGuide() : undefined) : null;
     if (!rect || !base.current) return;
     // Repaint the touched area from the snapshot through the whole stroke's mask.
     ctx.clearRect(rect.x, rect.y, rect.width, rect.height);
@@ -459,7 +609,7 @@ export function BrushEditor({
       e.preventDefault();
       if (e.repeat) return;
       const points = endpoint && (endpoint.x !== p.x || endpoint.y !== p.y) ? [endpoint, p] : [p];
-      addStrokes([strokeFor({ mode, size, hardness, flow }, points)]);
+      addStrokes([strokeFor({ mode, size, hardness, flow, preserveDetails: smart }, points)]);
       hideCursor();
       return;
     }
@@ -526,11 +676,12 @@ export function BrushEditor({
       size: strokeSize,
       hardness,
       flow,
+      preserveDetails: smart,
       line: straight,
       points: [start],
       done: [],
       mask:
-        !straight && (hardness < 100 || flow < 100)
+        !straight && (hardness < 100 || flow < 100 || smart)
           ? new StrokeMask(0, 0, c.width, c.height, radius, (radius * hardness) / 100)
           : null,
     };
@@ -542,18 +693,30 @@ export function BrushEditor({
     updateCursor(e);
     const g = gesture.current;
     if (!g || g.pointer !== e.pointerId) return;
-    const p = point(e),
-      last = g.points.at(-1);
-    if (!last) return;
-    if (g.line) return aim(last, p);
-    // Points closer than a tenth of the brush add nothing but length.
-    if (Math.hypot(p.x - last.x, p.y - last.y) < Math.max(0.001, g.size * 0.1)) return;
-    if (g.points.length >= 4096) {
-      g.done.push(g.points);
-      g.points = [last];
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (g.line) {
+      const last = g.points.at(-1);
+      if (last) aim(last, pointFromRect(e.clientX, e.clientY, rect));
+      return;
     }
-    g.points.push(p);
-    paintLive([last, p], g);
+    const raw =
+      typeof e.nativeEvent.getCoalescedEvents === "function"
+        ? e.nativeEvent.getCoalescedEvents()
+        : [];
+    const samples = raw.length ? raw : [e.nativeEvent];
+    const minStep = Math.max(0.0008, Math.min(0.008, g.size * 0.06));
+    for (const sample of samples) {
+      const p = pointFromRect(sample.clientX, sample.clientY, rect);
+      const last = g.points.at(-1);
+      if (!last) continue;
+      if (Math.hypot(p.x - last.x, p.y - last.y) < minStep) continue;
+      if (g.points.length >= 4096) {
+        g.done.push(g.points);
+        g.points = [last];
+      }
+      g.points.push(p);
+      paintLive([last, p], g);
+    }
   }
   function end(e: PointerEvent<HTMLCanvasElement>, cancel = false) {
     const g = gesture.current;
@@ -589,9 +752,13 @@ export function BrushEditor({
         : "Tap a start point, then an end point."
       : overlay
         ? "Red shows the removed areas."
-        : mode === "erase"
-          ? "Paint to erase. Shift-click draws a line."
-          : "Paint to restore the faded areas.";
+        : smart
+          ? mode === "erase"
+            ? "Smart edge protects nearby colours while erasing."
+            : "Smart edge restores matching colours without bringing back the backdrop."
+          : mode === "erase"
+            ? "Paint to erase. Shift-click draws a line."
+            : "Paint to restore the faded areas.";
   const status =
     error ||
     (!ready
@@ -739,6 +906,18 @@ export function BrushEditor({
               <button
                 type="button"
                 className="brush-chip"
+                aria-label="Smart edge"
+                aria-pressed={smart}
+                aria-keyshortcuts="S"
+                title="Follow colour edges around hair and fine details (S)"
+                onClick={() => setSmart(!smart)}
+              >
+                <Sparkles aria-hidden="true" className="size-4" />
+                Smart
+              </button>
+              <button
+                type="button"
+                className="brush-chip"
                 aria-label="Straight line"
                 aria-pressed={line}
                 title="Draw from the last point (Shift-click)"
@@ -761,6 +940,27 @@ export function BrushEditor({
                 <Blend aria-hidden="true" className="size-4" />
                 Mask
               </button>
+            </div>
+          </div>
+          <div className="brush-backdrop" role="group" aria-label="Canvas backdrop">
+            <span className="brush-backdrop-label">Backdrop</span>
+            <div className="brush-backdrop-pills">
+              {BACKDROPS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className="brush-backdrop-pill"
+                  data-backdrop={option.value}
+                  aria-pressed={backdrop === option.value}
+                  aria-label={`${option.label} backdrop`}
+                  title={`${option.label} backdrop`}
+                  onClick={() => {
+                    setOriginal(false);
+                    setOverlay(false);
+                    setBackdrop(option.value);
+                  }}
+                />
+              ))}
             </div>
           </div>
           <p role="status" className="editor-note">
@@ -812,6 +1012,7 @@ export function BrushEditor({
           <div
             ref={surface}
             className="brush-surface stage-surface"
+            data-backdrop={backdrop !== "checker" ? backdrop : undefined}
             style={{ width: surfaceWidth(zoom, item?.width ?? 1, item?.height ?? 1) }}
           >
             <canvas
@@ -849,7 +1050,12 @@ export function BrushEditor({
                 <circle cx={`${endpoint.x * 100}%`} cy={`${endpoint.y * 100}%`} r="4" />
               )}
             </svg>
-            <div ref={cursorRef} className="brush-cursor-ring" aria-hidden="true">
+            <div
+              ref={cursorRef}
+              className="brush-cursor-ring"
+              data-smart={smart || undefined}
+              aria-hidden="true"
+            >
               <div ref={innerCursorRef} className="brush-cursor-inner" />
               <div className={`brush-cursor-dot ${mode}`} />
             </div>
@@ -901,6 +1107,14 @@ const BRUSH_GUIDE = [
   [
     "Flow",
     "Lower the strength to erase or restore a little at a time. Passing over the same spot in one stroke keeps the same strength. Lift and paint again to build it up.",
+  ],
+  [
+    "Smart edge",
+    "Follows the colour under the centre of your brush so erasing or restoring stops naturally at hair, fur and sharp object edges. Press S.",
+  ],
+  [
+    "Backdrop",
+    "Switch between Checker, Dark and Light backdrops to spot light halos or dark fringes as you paint. The backdrop is for preview only.",
   ],
   [
     "Straight line",

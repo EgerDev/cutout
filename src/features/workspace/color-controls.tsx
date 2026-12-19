@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-store";
 import { activeSettings } from "@/lib/editor/state";
 import type { PaletteEntry } from "@/lib/editor/palette";
-import type { Recolor } from "@/lib/editor/model";
+import { defaults, type Recolor } from "@/lib/editor/model";
 import { EditSlider } from "./edit-slider";
 
 type EyeDropperApi = { open: (options?: { signal?: AbortSignal }) => Promise<{ sRGBHex: string }> };
@@ -73,11 +73,20 @@ export function ColorControls() {
       /* cancelled */
     }
   };
-  const swatches = [
-    ...entries.map((p) => p.hex),
-    ...(picked && !entries.some((p) => p.hex === picked) ? [picked] : []),
-  ];
+  const seen = new Set<string>();
+  const swatches: string[] = [];
+  const addSwatch = (hex: string | null) => {
+    if (!hex) return;
+    const normalized = hex.toLowerCase();
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    swatches.push(normalized);
+  };
+  for (const entry of entries) addSwatch(entry.hex);
+  for (const rule of recolors) addSwatch(rule.from);
+  addSwatch(picked);
   const reading = Boolean(result && adjusting && !computed && !error);
+  const hasEyeDropper = Boolean(eyeDropper());
   return (
     <details className="edit-section">
       <summary>Colours</summary>
@@ -141,11 +150,21 @@ export function ColorControls() {
         <p className="edit-note">No distinct colours found in this cutout.</p>
       ) : null}
       <div className="editor-actions">
-        {eyeDropper() ? (
+        {hasEyeDropper ? (
           <Button size="sm" variant="secondary" onClick={() => void pick()}>
             <Pipette className="size-4" aria-hidden="true" /> Pick a colour to key
           </Button>
-        ) : null}
+        ) : (
+          <label className="edit-label m-0 flex-1">
+            Add custom colour
+            <input
+              type="color"
+              aria-label="Add custom colour to key"
+              value={picked ?? "#ffffff"}
+              onChange={(e) => setPicked(e.target.value.toLowerCase())}
+            />
+          </label>
+        )}
         <Button
           size="sm"
           variant="secondary"
@@ -160,6 +179,7 @@ export function ColorControls() {
         value={tolerance}
         min={4}
         max={96}
+        defaultValue={defaults.recolorTolerance}
         onChange={(recolorTolerance) =>
           useWorkspace.getState().changeEdit({ recolorTolerance }, "recolorTolerance")
         }

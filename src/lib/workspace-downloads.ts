@@ -276,19 +276,27 @@ export function downloadActions(
       const settings = activeSettings(get());
       set({ exporting: true });
       try {
-        const [{ editedMatte, MATTE_PREVIEW_MAX }, { vectorizeBlob }] = await Promise.all([
-          import("./editor/canvas"),
-          import("./editor/vectorize"),
-        ]);
+        const [{ editedMatte, MATTE_PREVIEW_MAX }, { retainPreview }, { vectorizeBlob }] =
+          await Promise.all([
+            import("./editor/canvas"),
+            import("./editor/resources"),
+            import("./editor/vectorize"),
+          ]);
         // The trace runs at 1024 px, so the preview's cached matte is enough; no full-size edit pass.
         const matte = await editedMatte(item.resultBlob, item.source, settings, {
           tight: false,
           maxSide: MATTE_PREVIEW_MAX,
         });
-        const svg = await vectorizeBlob(matte.blob ?? (await matte.encode()), {
-          colors: 16,
-          tone: hasTone(settings) ? settings : undefined,
-        });
+        const release = retainPreview(matte.bitmap);
+        let svg: Blob;
+        try {
+          svg = await vectorizeBlob(matte.blob ?? (await matte.encode()), {
+            colors: 16,
+            tone: hasTone(settings) ? settings : undefined,
+          });
+        } finally {
+          release();
+        }
         if (generation !== runtime.job || get().activeId !== item.id) return;
         set({
           errorMessage: downloadBlob(svg, resultFilename(item.name, "svg"))

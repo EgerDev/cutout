@@ -13,12 +13,20 @@ const offset = (position: number, size: number) =>
 export function BackgroundPlacement({ url, replace }: { url: string; replace: () => void }) {
   const settings = useWorkspace(activeSettings);
   const change = useWorkspace((s) => s.changeEdit);
-  const aspect = useWorkspace((s) => s.previewWidth / s.previewHeight);
+  const aspect = useWorkspace((s) => {
+    if (s.previewWidth > 0 && s.previewHeight > 0) return s.previewWidth / s.previewHeight;
+    const item = s.items.find((i) => i.id === s.activeId);
+    return item && item.width > 0 && item.height > 0 ? item.width / item.height : 0;
+  });
   const [sourceAspect, setSourceAspect] = useState(0);
-  const crop = sourceAspect && aspect ? backgroundCrop(sourceAspect, aspect, settings) : null;
+  const crop =
+    Number.isFinite(sourceAspect) && sourceAspect > 0 && Number.isFinite(aspect) && aspect > 0
+      ? backgroundCrop(sourceAspect, aspect, settings)
+      : null;
   const move = (e: PointerEvent<HTMLDivElement>) => {
     if (!crop || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
     const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     change(
       {
         backgroundX: offset((e.clientX - rect.left) / rect.width, crop.width),
@@ -41,7 +49,11 @@ export function BackgroundPlacement({ url, replace }: { url: string; replace: ()
           aria-hidden="true"
           onPointerDown={(e) => {
             if (!e.isPrimary || e.button !== 0) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              /* synthetic pointers still drag */
+            }
             move(e);
           }}
           onPointerMove={move}
@@ -50,9 +62,11 @@ export function BackgroundPlacement({ url, replace }: { url: string; replace: ()
             src={url}
             alt=""
             draggable={false}
-            onLoad={(e) =>
-              setSourceAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)
-            }
+            onLoad={(e) => {
+              const { naturalWidth, naturalHeight } = e.currentTarget;
+              if (naturalWidth > 0 && naturalHeight > 0)
+                setSourceAspect(naturalWidth / naturalHeight);
+            }}
             style={{ transform: settings.backgroundMirror ? "scaleX(-1)" : undefined }}
           />
           {crop ? (
@@ -74,6 +88,7 @@ export function BackgroundPlacement({ url, replace }: { url: string; replace: ()
         max={300}
         unit="%"
         value={settings.backgroundZoom}
+        defaultValue={defaultCrop.backgroundZoom}
         onChange={(backgroundZoom) => change({ backgroundZoom }, "backgroundZoom")}
       />
       {crop && crop.width < 1 ? (
@@ -81,6 +96,7 @@ export function BackgroundPlacement({ url, replace }: { url: string; replace: ()
           label="Background horizontal position"
           unit="%"
           value={settings.backgroundX}
+          defaultValue={defaultCrop.backgroundX}
           onChange={(backgroundX) => change({ backgroundX }, "backgroundX")}
         />
       ) : null}
@@ -89,6 +105,7 @@ export function BackgroundPlacement({ url, replace }: { url: string; replace: ()
           label="Background vertical position"
           unit="%"
           value={settings.backgroundY}
+          defaultValue={defaultCrop.backgroundY}
           onChange={(backgroundY) => change({ backgroundY }, "backgroundY")}
         />
       ) : null}

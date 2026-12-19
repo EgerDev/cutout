@@ -67,6 +67,7 @@ export function AdjustPanel({ open, mobile }: { open: boolean; mobile: boolean }
             value={feather}
             min={0}
             max={16}
+            defaultValue={0}
             onChange={(value) => useWorkspace.getState().setFeather(value)}
           />
           <EditSlider
@@ -75,6 +76,7 @@ export function AdjustPanel({ open, mobile }: { open: boolean; mobile: boolean }
             value={choke}
             min={-10}
             max={10}
+            defaultValue={0}
             onChange={(value) => useWorkspace.getState().setChoke(value)}
           />
           <InspectControls />

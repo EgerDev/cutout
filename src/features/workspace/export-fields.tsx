@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useWorkspace } from "@/lib/workspace-store";
-import { ShieldCheck } from "lucide-react";
+import { ArrowLeftRight, Link2, ShieldCheck, Unlink2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { exportFormats, formatLabel } from "@/lib/formats";
 import { activeSettings } from "@/lib/editor/state";
-import { trimCanvas, type EditSettings, type Rect } from "@/lib/editor/model";
+import { presetPatch, trimCanvas, type EditSettings, type Rect } from "@/lib/editor/model";
 import { useExportCaps } from "./use-export-caps";
 import { onRadioKeyDown } from "./radio-keys";
 import { cn } from "@/lib/utils";
@@ -20,12 +20,23 @@ export function ExportFields({ className }: { className?: string }) {
   const stripMetadata = useWorkspace((s) => activeSettings(s).stripMetadata);
   const exportWidth = useWorkspace((s) => activeSettings(s).exportWidth);
   const exportHeight = useWorkspace((s) => activeSettings(s).exportHeight);
+  const preset = useWorkspace((s) => activeSettings(s).preset);
   const sourceWidth = useWorkspace((s) => s.items.find((i) => i.id === s.activeId)?.width ?? 0);
   const sourceHeight = useWorkspace((s) => s.items.find((i) => i.id === s.activeId)?.height ?? 0);
   // Trim sizes itself to the subject, not the source: show what the download will measure.
   const trim = useTrimSize();
   const width = exportWidth ?? (trim ? trim.width : sourceWidth);
   const height = exportHeight ?? (trim ? trim.height : sourceHeight);
+  const presetDefaults =
+    preset !== "original" && preset !== "trim"
+      ? presetPatch(preset, sourceWidth && sourceHeight ? { width: sourceWidth, height: sourceHeight } : undefined)
+      : null;
+  const resetWidth = presetDefaults?.exportWidth ?? null;
+  const resetHeight = presetDefaults?.exportHeight ?? null;
+  const isCustom =
+    resetWidth !== null && resetHeight !== null
+      ? width !== resetWidth || height !== resetHeight
+      : exportWidth !== null || exportHeight !== null;
   const hasExtras = useWorkspace((s) => Boolean(s.metadata?.extras));
   const caps = useExportCaps();
   const formats = exportFormats(caps);
@@ -60,6 +71,8 @@ export function ExportFields({ className }: { className?: string }) {
       <SizeInputs
         width={width}
         height={height}
+        isCustom={isCustom}
+        onReset={() => useWorkspace.getState().setExportSize(resetWidth, resetHeight)}
         onSize={(w, h) => {
           // One typed side keeps the trim crop's shape, not the source's; until that shape is
           // measured there is nothing correct to derive the other side from.
@@ -205,26 +218,37 @@ function useTrimSize(): { width: number; height: number } | null {
 function SizeInputs({
   width,
   height,
+  isCustom,
+  onReset,
   onSize,
 }: {
   width: number;
   height: number;
+  isCustom: boolean;
+  onReset: () => void;
   onSize: (width: number | null, height: number | null) => void;
 }) {
+  const [locked, setLocked] = useState(true);
   const [widthDraft, setWidthDraft] = useState(() => (width ? String(width) : ""));
   const [heightDraft, setHeightDraft] = useState(() => (height ? String(height) : ""));
   useEffect(() => setWidthDraft(width ? String(width) : ""), [width]);
   useEffect(() => setHeightDraft(height ? String(height) : ""), [height]);
 
+  const disabled = !width || !height;
+
   const commit = (draft: string, reset: string, axis: "width" | "height") => {
     const text = draft.trim();
     const value = Number(text);
     if (text !== "" && Number.isFinite(value) && value >= 1) {
-      const size = Math.round(value);
+      const size = Math.min(4096, Math.round(value));
       // Tabbing through an untouched field must not turn an automatic size into a fixed one.
-      if (String(size) === reset) return;
-      if (axis === "width") onSize(size, null);
-      else onSize(null, size);
+      if (String(size) === reset) {
+        if (axis === "width") setWidthDraft(reset);
+        else setHeightDraft(reset);
+        return;
+      }
+      if (axis === "width") onSize(size, locked ? null : height);
+      else onSize(locked ? null : width, size);
       return;
     }
     if (axis === "width") setWidthDraft(reset);
@@ -232,39 +256,102 @@ function SizeInputs({
   };
 
   return (
-    <div className="export-size">
-      <label className="size-field">
-        Width
-        <input
-          type="number"
-          min={1}
-          max={4096}
-          inputMode="numeric"
-          disabled={!width || !height}
-          value={widthDraft}
-          onChange={(event) => setWidthDraft(event.target.value)}
-          onBlur={() => commit(widthDraft, width ? String(width) : "", "width")}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
-        />
-      </label>
-      <label className="size-field">
-        Height
-        <input
-          type="number"
-          min={1}
-          max={4096}
-          inputMode="numeric"
-          disabled={!width || !height}
-          value={heightDraft}
-          onChange={(event) => setHeightDraft(event.target.value)}
-          onBlur={() => commit(heightDraft, height ? String(height) : "", "height")}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
-        />
-      </label>
+    <div className="export-size-group">
+      <div className="export-size">
+        <label className="size-field">
+          Width
+          <input
+            type="number"
+            min={1}
+            max={4096}
+            inputMode="numeric"
+            disabled={disabled}
+            value={widthDraft}
+            onChange={(event) => setWidthDraft(event.target.value)}
+            onBlur={() => commit(widthDraft, width ? String(width) : "", "width")}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className="size-lock"
+          disabled={disabled}
+          aria-label="Lock aspect ratio"
+          aria-pressed={locked}
+          title={
+            locked
+              ? "Aspect ratio locked — click to set width and height independently"
+              : "Aspect ratio unlocked — click to keep proportions"
+          }
+          onClick={() => setLocked((value) => !value)}
+        >
+          {locked ? (
+            <Link2 className="size-4" aria-hidden="true" />
+          ) : (
+            <Unlink2 className="size-4" aria-hidden="true" />
+          )}
+        </button>
+        <label className="size-field">
+          Height
+          <input
+            type="number"
+            min={1}
+            max={4096}
+            inputMode="numeric"
+            disabled={disabled}
+            value={heightDraft}
+            onChange={(event) => setHeightDraft(event.target.value)}
+            onBlur={() => commit(heightDraft, height ? String(height) : "", "height")}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </label>
+      </div>
+      <div className="export-size-tools" role="group" aria-label="Quick resize">
+        <button
+          type="button"
+          className="size-chip"
+          disabled={disabled || width < 2 || height < 2}
+          title="Halve the current export size"
+          onClick={() =>
+            onSize(Math.max(1, Math.round(width * 0.5)), Math.max(1, Math.round(height * 0.5)))
+          }
+        >
+          50%
+        </button>
+        <button
+          type="button"
+          className="size-chip"
+          disabled={disabled || !isCustom}
+          aria-pressed={!isCustom}
+          title="Reset to preset or natural size"
+          onClick={onReset}
+        >
+          1×
+        </button>
+        <button
+          type="button"
+          className="size-chip"
+          disabled={disabled || Math.max(width, height) >= 4096}
+          title="Double the current export size (up to 4096 px)"
+          onClick={() => onSize(Math.round(width * 2), Math.round(height * 2))}
+        >
+          2×
+        </button>
+        <button
+          type="button"
+          className="size-chip"
+          disabled={disabled || width === height}
+          aria-label="Swap width and height"
+          title="Swap width and height"
+          onClick={() => onSize(height, width)}
+        >
+          <ArrowLeftRight className="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
     </div>
   );
 }
